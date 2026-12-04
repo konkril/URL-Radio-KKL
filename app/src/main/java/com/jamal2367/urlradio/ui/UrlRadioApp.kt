@@ -87,6 +87,8 @@ import com.jamal2367.urlradio.R
 import com.jamal2367.urlradio.core.Station
 import com.jamal2367.urlradio.playback.PlaybackUiState
 import com.jamal2367.urlradio.recording.RecordingFormat
+import androidx.media3.common.MediaItem
+import com.jamal2367.urlradio.ui.music.LocalMusicScreen
 import com.jamal2367.urlradio.ui.player.PlayerPane
 import com.jamal2367.urlradio.ui.settings.SettingsCallbacks
 import com.jamal2367.urlradio.ui.settings.SettingsScreen
@@ -94,7 +96,7 @@ import com.jamal2367.urlradio.ui.stations.StationListScreen
 import kotlin.time.Duration.Companion.milliseconds
 
 /** Which top-level surface is showing. */
-enum class AppScreen { Stations, Settings }
+enum class AppScreen { Stations, Settings, Music }
 
 /**
  * Rotation recreates the activity (see the note on the manifest's activity entry), so the
@@ -147,6 +149,11 @@ data class AppActions(
     val onStartRecording: (Long) -> Unit,
     val onStopRecording: () -> Unit,
     val settings: SettingsCallbacks,
+    /** Local music: play a queue from an index, play/pause, next, previous. */
+    val onPlayLocal: (List<MediaItem>, Int) -> Unit = { _, _ -> },
+    val onToggleLocalPlay: () -> Unit = {},
+    val onNextLocal: () -> Unit = {},
+    val onPreviousLocal: () -> Unit = {},
 )
 
 @OptIn(ExperimentalMaterial3ExpressiveApi::class, ExperimentalMaterial3Api::class)
@@ -184,7 +191,7 @@ fun UrlRadioApp(
 
     // Back first collapses the expanded player, then leaves settings, matching the old
     // onBackPressed behavior of minimizing the sheet before the activity handled back.
-    BackHandler(enabled = playerExpanded || screen == AppScreen.Settings) {
+    BackHandler(enabled = playerExpanded || screen != AppScreen.Stations) {
         when {
             playerExpanded -> playerExpanded = false
             else -> screen = AppScreen.Stations
@@ -200,7 +207,22 @@ fun UrlRadioApp(
     Scaffold(
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
-            if (screen == AppScreen.Settings) {
+            if (screen == AppScreen.Music) {
+                MediumFlexibleTopAppBar(
+                    title = { Text("M\u00fasica local") },
+                    navigationIcon = {
+                        IconButton(onClick = { screen = AppScreen.Stations }) {
+                            Icon(
+                                painter = painterResource(R.drawable.ic_chevron_left_24dp),
+                                contentDescription = null,
+                            )
+                        }
+                    },
+                    scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+                        rememberTopAppBarState()
+                    ),
+                )
+            } else if (screen == AppScreen.Settings) {
                 MediumFlexibleTopAppBar(
                     title = { Text(stringResource(R.string.fragment_settings_title)) },
                     navigationIcon = {
@@ -218,7 +240,17 @@ fun UrlRadioApp(
             }
         },
     ) { padding ->
-        if (screen == AppScreen.Settings) {
+        if (screen == AppScreen.Music) {
+            LocalMusicScreen(
+                playback = state.playback,
+                onPlay = actions.onPlayLocal,
+                onTogglePlay = actions.onToggleLocalPlay,
+                onNext = actions.onNextLocal,
+                onPrevious = actions.onPreviousLocal,
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (screen == AppScreen.Settings) {
             // Settings take the whole window in both layouts. Squeezing them into the wide
             // layout's side column left the station list visible next to a top app bar that
             // spans the full width, which read as a broken screen rather than a second pane.
@@ -261,6 +293,7 @@ fun UrlRadioApp(
                         query = stationQuery,
                         onQueryChange = { stationQuery = it },
                         onOpenSettings = { screen = AppScreen.Settings },
+                        onOpenMusic = { screen = AppScreen.Music },
                         onDeleteRequest = { pendingDelete = it },
                     )
                 }
@@ -332,6 +365,7 @@ fun UrlRadioApp(
                         query = stationQuery,
                         onQueryChange = { stationQuery = it },
                         onOpenSettings = { screen = AppScreen.Settings },
+                        onOpenMusic = { screen = AppScreen.Music },
                         onDeleteRequest = { pendingDelete = it },
                     )
                 }
@@ -448,6 +482,7 @@ private fun StationsPane(
     query: String,
     onQueryChange: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMusic: () -> Unit,
     onDeleteRequest: (Station) -> Unit,
 ) {
     // Favourites are always sorted to the front of the collection (see
@@ -482,6 +517,7 @@ private fun StationsPane(
                 accentColor = accentColor,
                 onAddStation = actions.onAddStation,
                 onOpenSettings = onOpenSettings,
+                onOpenMusic = onOpenMusic,
                 modifier = Modifier.padding(
                     top = contentPadding.calculateTopPadding() + 8.dp,
                     bottom = 4.dp,
@@ -565,6 +601,7 @@ private fun StationsTopBar(
     accentColor: Color,
     onAddStation: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenMusic: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     // No horizontal padding of its own: it sits inside the station list now, and the list's
@@ -593,6 +630,12 @@ private fun StationsTopBar(
         } else {
             Spacer(modifier = Modifier.weight(1f))
         }
+
+        RoundBarButton(
+            icon = R.drawable.ic_music_note_24dp,
+            contentDescription = "M\u00fasica local",
+            onClick = onOpenMusic,
+        )
 
         RoundBarButton(
             icon = R.drawable.ic_settings_24dp,

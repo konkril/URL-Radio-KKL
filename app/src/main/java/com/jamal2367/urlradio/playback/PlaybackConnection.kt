@@ -17,6 +17,7 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Bundle
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
@@ -88,6 +89,15 @@ class PlaybackConnection(
                 )
             }
             refreshMetadataHistory()
+        }
+
+        override fun onMediaMetadataChanged(mediaMetadata: MediaMetadata) {
+            _state.update {
+                it.copy(
+                    mediaTitle = mediaMetadata.title?.toString().orEmpty(),
+                    mediaArtist = mediaMetadata.artist?.toString().orEmpty(),
+                )
+            }
         }
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -293,6 +303,29 @@ class PlaybackConnection(
 
     fun pause() {
         controller?.pause()
+    }
+
+    /* Plays a queue of local tracks, starting at startIndex. */
+    fun playLocal(items: List<MediaItem>, startIndex: Int) {
+        val controller = this.controller ?: return
+        if (items.isEmpty()) return
+        controller.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), 0L)
+        controller.prepare()
+        controller.play()
+    }
+
+    /* Play / pause whatever is loaded. */
+    fun togglePlay() {
+        val controller = this.controller ?: return
+        if (controller.isPlaying) controller.pause() else controller.play()
+    }
+
+    fun skipToNext() {
+        controller?.seekToNext()
+    }
+
+    fun skipToPrevious() {
+        controller?.seekToPrevious()
     }
 
     /*

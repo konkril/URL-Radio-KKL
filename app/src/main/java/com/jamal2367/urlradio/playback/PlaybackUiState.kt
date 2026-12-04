@@ -40,6 +40,9 @@ data class PlaybackUiState(
     val recordingRemaining: Long = 0L,
     /** Set when a recording was saved or failed; cleared once the UI has shown it. */
     val recordingEvent: RecordingEvent? = null,
+    /** Title and artist of the item the player holds (used by the local music screen). */
+    val mediaTitle: String = "",
+    val mediaArtist: String = "",
 ) {
 
     /** The newest metadata line, falling back to an empty string. */

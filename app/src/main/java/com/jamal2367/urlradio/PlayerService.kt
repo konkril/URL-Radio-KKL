@@ -23,6 +23,10 @@ import android.media.audiofx.AudioEffect
 import android.os.Build
 import android.os.Bundle
 import android.os.CountDownTimer
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.os.Handler
 import android.os.Looper
 import android.os.SystemClock
@@ -76,6 +80,8 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Dispatchers.Main
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
@@ -122,6 +128,10 @@ class PlayerService : MediaLibraryService() {
     private val recordingTimerHandler = Handler(Looper.getMainLooper())
     private val recordingTimerRunnable = Runnable { stopRecording() }
 
+    // reconnect after the network drops (hotspot / mobile data switching): see scheduleReconnect()
+    private var reconnectJob: Job? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+
 
     /* Overrides onCreate from Service */
     override fun onCreate() {
@@ -148,6 +158,8 @@ class PlayerService : MediaLibraryService() {
         // start listening for changes in shared preferences - without this the
         // "large buffer size" setting only took effect after a process restart
         PreferencesHelper.registerPreferenceChangeListener(sharedPreferenceChangeListener)
+        // resume the stream as soon as a network is back
+        registerNetworkCallback()
     }
 
 
@@ -155,6 +167,7 @@ class PlayerService : MediaLibraryService() {
     override fun onDestroy() {
         // stop listening for changes in shared preferences
         PreferencesHelper.unregisterPreferenceChangeListener(sharedPreferenceChangeListener)
+        unregisterNetworkCallback()
         // stop listening for collection changes
         serviceScope.cancel()
         // saves a recording that is still running
@@ -267,6 +280,11 @@ class PlayerService : MediaLibraryService() {
 
             /* Headphone "next" means the next station: it replaces the current one and starts. */
             override fun seekToNext() {
+                // local music plays as an ordinary queue
+                if (currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
+                    super.seekToNext()
+                    return
+                }
                 setMediaItem(
                     CollectionHelper.getNextMediaItem(
                         this@PlayerService,
@@ -282,6 +300,10 @@ class PlayerService : MediaLibraryService() {
 
             /* Headphone "previous", likewise. */
             override fun seekToPrevious() {
+                if (currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
+                    super.seekToPrevious()
+                    return
+                }
                 setMediaItem(
                     CollectionHelper.getPreviousMediaItem(
                         this@PlayerService,
@@ -592,6 +614,15 @@ class PlayerService : MediaLibraryService() {
         ): ListenableFuture<List<MediaItem>> {
             val updatedMediaItems: List<MediaItem> =
                 mediaItems.map { mediaItem ->
+                    // a track from local storage is kept as it is - only its address is restored
+                    if (mediaItem.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
+                        val localUri = mediaItem.requestMetadata.mediaUri
+                        return@map if (mediaItem.localConfiguration == null && localUri != null) {
+                            mediaItem.buildUpon().setUri(localUri).build()
+                        } else {
+                            mediaItem
+                        }
+                    }
                     val query: String? = mediaItem.requestMetadata.searchQuery
                     if (query == null) {
                         chip = mediaItem.mediaId.substringBefore("/", "").ifEmpty { null }
@@ -826,7 +857,7 @@ class PlayerService : MediaLibraryService() {
             // store state of playback
             val currentMediaId: String = player.currentMediaItem?.mediaId ?: String()
             PreferencesHelper.saveIsPlaying(isPlaying)
-            PreferencesHelper.saveCurrentStationId(currentMediaId)
+            if (!currentMediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) PreferencesHelper.saveCurrentStationId(currentMediaId)
             // after saving: the quick settings tile reads the saved state
             updateWidgets()
             // reset restart counter
@@ -918,7 +949,8 @@ class PlayerService : MediaLibraryService() {
         override fun onPlayerError(error: PlaybackException) {
             super.onPlayerError(error)
             Log.d(tag, "PlayerError occurred: ${error.errorCodeName}")
-            // todo: test if playback needs to be restarted
+            // a dropped connection (hotspot or Bluetooth link hiccup) must not leave the radio silent
+            if (isNetworkError(error) && player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) scheduleReconnect()
         }
 
 
@@ -960,6 +992,75 @@ class PlayerService : MediaLibraryService() {
         override fun getMinimumLoadableRetryCount(dataType: Int): Int {
             return Int.MAX_VALUE
         }
+    }
+
+
+    /* True for errors caused by the connection rather than by the stream itself */
+    private fun isNetworkError(error: PlaybackException): Boolean {
+        return when (error.errorCode) {
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+            PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT,
+            PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+            PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS,
+            PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW,
+            PlaybackException.ERROR_CODE_TIMEOUT -> true
+            else -> false
+        }
+    }
+
+
+    /*
+     * Tries again every few seconds while playback is wanted but the player has stopped
+     * after an error. Gives up after about 5 minutes, or when the user pauses.
+     */
+    private fun scheduleReconnect() {
+        reconnectJob?.cancel()
+        reconnectJob = serviceScope.launch {
+            var attempt = 0
+            while (attempt < 60 && player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
+                delay(5000L)
+                if (!player.playWhenReady || player.playbackState != Player.STATE_IDLE) break
+                Log.d(tag, "Reconnecting, attempt ${attempt + 1}")
+                player.prepare()
+                attempt++
+            }
+        }
+    }
+
+
+    /* Retries at once when the system reports a usable network again */
+    private fun registerNetworkCallback() {
+        val cm: ConnectivityManager = getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                Handler(Looper.getMainLooper()).post {
+                    if (player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
+                        Log.d(tag, "Network available again - restarting playback")
+                        player.prepare()
+                    }
+                }
+            }
+        }
+        val request: NetworkRequest = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .build()
+        try {
+            cm.registerNetworkCallback(request, callback)
+            networkCallback = callback
+        } catch (e: Exception) {
+            Log.w(tag, "Could not register network callback: ${e.message}")
+        }
+    }
+
+
+    private fun unregisterNetworkCallback() {
+        val callback: ConnectivityManager.NetworkCallback = networkCallback ?: return
+        try {
+            (getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager).unregisterNetworkCallback(callback)
+        } catch (e: Exception) {
+            Log.w(tag, "Could not unregister network callback: ${e.message}")
+        }
+        networkCallback = null
     }
 
 
