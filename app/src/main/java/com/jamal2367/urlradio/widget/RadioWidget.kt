@@ -115,7 +115,7 @@ class RadioWidget : AppWidgetProvider() {
         private const val REQUEST_FM_PLUS = 5009
         private const val REQUEST_FM_SAVE = 5010
         private const val REQUEST_FM_FAV = 5020          // + index
-        private const val IMAGE_SIZE_PX = 420
+        private const val IMAGE_SIZE_PX = 700
         private const val MAX_FAVORITES = 5
 
         @Volatile
@@ -196,6 +196,7 @@ class RadioWidget : AppWidgetProvider() {
                 context, REQUEST_OPEN, Intent(context, MainActivity::class.java),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
             )
+            views.setOnClickPendingIntent(R.id.widget_root, openApp)
             views.setOnClickPendingIntent(R.id.widget_logo, openApp)
             views.setOnClickPendingIntent(R.id.widget_freq, openApp)
             views.setOnClickPendingIntent(R.id.widget_title, openApp)
@@ -223,23 +224,24 @@ class RadioWidget : AppWidgetProvider() {
             views.setTextViewText(R.id.widget_title, title)
             views.setTextViewText(R.id.widget_station, subtitle)
 
-            val fmLogo: Bitmap? = if (src == Src.FM) fm.logoFor(freq).takeIf { it.isNotEmpty() }?.let { loadUri(context, it) } else null
-            if (src == Src.FM && fmLogo != null) {
-                // the saved station has a logo: it stands in for the cover
-                views.setViewVisibility(R.id.widget_freq, android.view.View.GONE)
+            // the cover is the background of the whole widget; without one the dark base shows
+            val cover: Bitmap? = when (src) {
+                Src.FM -> fm.logoFor(freq).takeIf { it.isNotEmpty() }?.let { loadUri(context, it) }
+                Src.LOCAL -> if (s.isLocal) s.cover else null
+                Src.URL -> if (!s.isLocal) s.cover else null
+            }
+            if (cover != null) {
                 views.setViewVisibility(R.id.widget_logo, android.view.View.VISIBLE)
-                views.setImageViewBitmap(R.id.widget_logo, fmLogo)
-            } else if (src == Src.FM) {
+                views.setImageViewBitmap(R.id.widget_logo, cover)
+            } else {
                 views.setViewVisibility(R.id.widget_logo, android.view.View.GONE)
+            }
+            // FM without a logo: the big frequency
+            if (src == Src.FM && cover == null) {
                 views.setViewVisibility(R.id.widget_freq, android.view.View.VISIBLE)
                 views.setTextViewText(R.id.widget_freq, if (freq > 0) FmController.formatMhz(freq) else "FM")
             } else {
                 views.setViewVisibility(R.id.widget_freq, android.view.View.GONE)
-                views.setViewVisibility(R.id.widget_logo, android.view.View.VISIBLE)
-                val showCover = if (src == Src.LOCAL) s.isLocal else !s.isLocal
-                val cover = if (showCover) s.cover else null
-                if (cover != null) views.setImageViewBitmap(R.id.widget_logo, cover)
-                else views.setImageViewResource(R.id.widget_logo, R.drawable.ic_default_station_image_72dp)
             }
 
             // ---- transport ----
@@ -300,8 +302,8 @@ class RadioWidget : AppWidgetProvider() {
         }
 
         private fun markSelected(context: Context, views: RemoteViews, id: Int, selected: Boolean) {
-            views.setInt(id, "setBackgroundResource", if (selected) R.drawable.widget_source_on else R.drawable.widget_source_off)
-            views.setTextColor(id, context.getColor(if (selected) R.color.widget_background else R.color.widget_button_icon))
+            views.setInt(id, "setBackgroundResource", if (selected) R.drawable.widget_src_on_dark else R.drawable.widget_src_off_dark)
+            views.setTextColor(id, if (selected) 0xFF16171C.toInt() else 0xFFFFFFFF.toInt())
         }
 
         /* A command for PlayerService. A stopped service has to come up as a foreground service, which a tap on a widget may do. */
@@ -352,8 +354,9 @@ class RadioWidget : AppWidgetProvider() {
             loadUri(context, station.image.ifEmpty { station.smallImage })
 
         private fun sampleFor(bounds: BitmapFactory.Options): Int {
+            // at most IMAGE_SIZE_PX on each side: a widget update carries the bitmap and must stay small
             var sample = 1
-            while (bounds.outWidth / (sample * 2) >= IMAGE_SIZE_PX && bounds.outHeight / (sample * 2) >= IMAGE_SIZE_PX) sample *= 2
+            while (bounds.outWidth / sample > IMAGE_SIZE_PX || bounds.outHeight / sample > IMAGE_SIZE_PX) sample *= 2
             return sample
         }
     }

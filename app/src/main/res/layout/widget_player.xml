@@ -1,41 +1,48 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Home screen widget: cover, title, back / play / next, FM extras and the source selector. See RadioWidget. -->
-<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+<!-- Home screen widget: the cover fills the background, controls sit on top. See RadioWidget. -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:id="@+id/widget_root"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@drawable/widget_background"
-    android:orientation="vertical"
-    android:padding="12dp">
+    android:background="@drawable/widget_dark_background">
 
-    <!-- cover (or the big frequency in FM mode) -->
-    <FrameLayout
+    <ImageView
+        android:id="@+id/widget_logo"
         android:layout_width="match_parent"
-        android:layout_height="0dp"
-        android:layout_weight="1"
-        android:minHeight="70dp">
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_dark_background"
+        android:clipToOutline="true"
+        android:contentDescription="@null"
+        android:scaleType="centerCrop" />
 
-        <ImageView
-            android:id="@+id/widget_logo"
-            android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@drawable/widget_logo_background"
-            android:clipToOutline="true"
-            android:contentDescription="@null"
-            android:scaleType="centerCrop"
-            android:src="@drawable/ic_default_station_image_72dp" />
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:background="@drawable/widget_scrim" />
 
-        <TextView
-            android:id="@+id/widget_freq"
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:orientation="vertical"
+        android:padding="12dp">
+
+        <!-- free area: the cover shows through; in FM without a logo the frequency goes here -->
+        <FrameLayout
             android:layout_width="match_parent"
-            android:layout_height="match_parent"
-            android:background="@drawable/widget_logo_background"
-            android:gravity="center"
-            android:textColor="@color/widget_text"
-            android:textSize="54sp"
-            android:textStyle="bold"
-            android:visibility="gone" />
-    </FrameLayout>
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:minHeight="40dp">
+
+            <TextView
+                android:id="@+id/widget_freq"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:gravity="center"
+                android:textColor="#FFFFFFFF"
+                android:textSize="54sp"
+                android:textStyle="bold"
+                android:visibility="gone" />
+        </FrameLayout>
 
     <TextView
         android:id="@+id/widget_title"
@@ -44,7 +51,7 @@
         android:layout_marginTop="8dp"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="@color/widget_text"
+        android:textColor="#FFFFFFFF"
         android:textSize="17sp"
         android:textStyle="bold" />
 
@@ -54,7 +61,7 @@
         android:layout_height="wrap_content"
         android:ellipsize="end"
         android:maxLines="1"
-        android:textColor="@color/widget_text_secondary"
+        android:textColor="#CCFFFFFF"
         android:textSize="13sp" />
 
     <!-- transport -->
@@ -69,7 +76,7 @@
             android:id="@+id/widget_prev"
             android:layout_width="56dp"
             android:layout_height="56dp"
-            android:background="@drawable/widget_button_background"
+            android:background="@drawable/widget_btn_round"
             android:contentDescription="@null"
             android:scaleType="center"
             android:src="@drawable/ic_widget_prev_24dp" />
@@ -80,7 +87,7 @@
             android:layout_height="64dp"
             android:layout_marginStart="20dp"
             android:layout_marginEnd="20dp"
-            android:background="@drawable/widget_button_background"
+            android:background="@drawable/widget_btn_round"
             android:contentDescription="@string/descr_player_playback_button"
             android:scaleType="center"
             android:src="@drawable/ic_widget_play_24dp" />
@@ -89,7 +96,7 @@
             android:id="@+id/widget_next"
             android:layout_width="56dp"
             android:layout_height="56dp"
-            android:background="@drawable/widget_button_background"
+            android:background="@drawable/widget_btn_round"
             android:contentDescription="@null"
             android:scaleType="center"
             android:src="@drawable/ic_widget_next_24dp" />
@@ -109,10 +116,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="− 0.1"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp" />
 
         <TextView
@@ -121,10 +128,10 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="+ 0.1"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp" />
 
         <TextView
@@ -133,10 +140,10 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1.6"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="Guardar"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp" />
     </LinearLayout>
 
@@ -154,9 +161,9 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:visibility="invisible" />
 
@@ -166,9 +173,9 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:visibility="invisible" />
 
@@ -178,9 +185,9 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:visibility="invisible" />
 
@@ -190,9 +197,9 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:visibility="invisible" />
 
@@ -202,9 +209,9 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="14sp"
             android:visibility="invisible" />
     </LinearLayout>
@@ -221,10 +228,10 @@
             android:layout_width="0dp"
             android:layout_height="match_parent"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="Local"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -234,10 +241,10 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="URL Radio"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
 
@@ -247,11 +254,12 @@
             android:layout_height="match_parent"
             android:layout_marginStart="6dp"
             android:layout_weight="1"
-            android:background="@drawable/widget_source_off"
+            android:background="@drawable/widget_src_off_dark"
             android:gravity="center"
             android:text="FM"
-            android:textColor="@color/widget_button_icon"
+            android:textColor="#FFFFFFFF"
             android:textSize="15sp"
             android:textStyle="bold" />
     </LinearLayout>
-</LinearLayout>
+    </LinearLayout>
+</FrameLayout>
