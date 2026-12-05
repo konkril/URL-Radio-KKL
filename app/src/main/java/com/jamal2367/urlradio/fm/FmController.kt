@@ -23,13 +23,13 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 
-data class FmFavorite(val name: String, val freqKhz: Int)
+data class FmFavorite(val name: String, val freqKhz: Int, val logo: String = "")
 
 class FmController(private val context: Context) {
 
     private val prefs = context.getSharedPreferences("fm_favorites", Context.MODE_PRIVATE)
 
-    private val _freqKhz = MutableStateFlow(0)
+    private val _freqKhz = MutableStateFlow(prefs.getInt("last_freq", 0))
     /** Current frequency in kHz (95900 = 95.9 MHz), 0 when unknown. */
     val freqKhz: StateFlow<Int> = _freqKhz.asStateFlow()
 
@@ -40,9 +40,11 @@ class FmController(private val context: Context) {
         override fun onReceive(c: Context?, intent: Intent?) {
             val extras = intent?.extras ?: return
             com.jamal2367.urlradio.log.AppLog.d(TAG, "tuner broadcast ${intent.action}: " + extras.keySet().joinToString { k -> "$k=${extras.get(k)}" })
-            val raw = extras.get(EXTRA_FREQ) ?: return
-            val khz = toKhz(raw)
-            if (khz in 60_000..110_000) _freqKhz.value = khz
+            // the tuner sends "freq" (seen in the log); the vendor constant is kept as a fallback
+            val raw = extras.get("freq") ?: extras.get(EXTRA_FREQ) ?: return
+            // it announces 96299 and then 96300 for the same station: round to the 100 kHz grid
+            val khz = (toKhz(raw) + 50) / 100 * 100
+            if (khz in 60_000..110_000) setFreq(khz)
         }
     }
 
@@ -76,7 +78,15 @@ class FmController(private val context: Context) {
     /** Tunes straight to a frequency. */
     fun tune(freqKhz: Int) {
         send("xy.setfm.freq") { putExtra("frequency", freqKhz) }
-        _freqKhz.value = freqKhz
+        setFreq(freqKhz)
+    }
+
+    /** Remembers the frequency (the widget shows it even when the app is not open) and refreshes the widget. */
+    private fun setFreq(khz: Int) {
+        if (khz == _freqKhz.value) return
+        _freqKhz.value = khz
+        prefs.edit().putInt("last_freq", khz).apply()
+        com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
     }
 
     private fun send(action: String, extras: (Intent.() -> Unit)? = null) {
@@ -89,26 +99,66 @@ class FmController(private val context: Context) {
     fun saveCurrent(name: String) {
         val f = _freqKhz.value
         if (f <= 0) return
-        val list = _favorites.value.filterNot { it.freqKhz == f } + FmFavorite(name.ifBlank { formatMhz(f) }, f)
+        val old = _favorites.value.firstOrNull { it.freqKhz == f }
+        val list = _favorites.value.filterNot { it.freqKhz == f } + FmFavorite(name.ifBlank { formatMhz(f) }, f, old?.logo.orEmpty())
         persist(list.sortedBy { it.freqKhz })
     }
 
-    fun remove(fav: FmFavorite) = persist(_favorites.value.filterNot { it == fav })
+    /** The saved station's logo for a frequency, or "" when there is none. */
+    fun logoFor(freqKhz: Int): String = _favorites.value.firstOrNull { it.freqKhz == freqKhz }?.logo.orEmpty()
+
+    /**
+     * Stores a picture as the logo of the saved station at [freqKhz]: scaled down and kept in the
+     * app's own folder, so it survives the picker's temporary permission. Call off the main thread.
+     */
+    fun importLogo(freqKhz: Int, source: android.net.Uri) {
+        try {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            context.contentResolver.openInputStream(source)?.use { android.graphics.BitmapFactory.decodeStream(it, null, bounds) }
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 512 && bounds.outHeight / (sample * 2) >= 512) sample *= 2
+            val bitmap = context.contentResolver.openInputStream(source)?.use {
+                android.graphics.BitmapFactory.decodeStream(it, null, android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+            } ?: return
+            val dir = java.io.File(context.filesDir, "fm_logos").apply { mkdirs() }
+            val file = java.io.File(dir, "$freqKhz-${System.currentTimeMillis()}.png")
+            file.outputStream().use { bitmap.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, it) }
+            // the previous picture of this station is no longer needed
+            _favorites.value.firstOrNull { it.freqKhz == freqKhz }?.logo?.takeIf { it.isNotEmpty() }
+                ?.let { runCatching { java.io.File(android.net.Uri.parse(it).path.orEmpty()).delete() } }
+            persist(_favorites.value.map { if (it.freqKhz == freqKhz) it.copy(logo = android.net.Uri.fromFile(file).toString()) else it })
+        } catch (e: Exception) {
+            com.jamal2367.urlradio.log.AppLog.e(TAG, "could not store the logo", e)
+        }
+    }
+
+    fun remove(fav: FmFavorite) {
+        if (fav.logo.isNotEmpty()) runCatching { java.io.File(android.net.Uri.parse(fav.logo).path.orEmpty()).delete() }
+        persist(_favorites.value.filterNot { it == fav })
+    }
 
     private fun persist(list: List<FmFavorite>) {
         _favorites.value = list
-        prefs.edit().putString("list", list.joinToString("\n") { "${it.freqKhz}|${it.name.replace("\n", " ")}" }).apply()
+        prefs.edit().putString("list", list.joinToString("\n") { "${it.freqKhz}|${it.name.replace("\n", " ").replace("|", " ")}|${it.logo}" }).apply()
+        com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
     }
 
     private fun loadFavorites(): List<FmFavorite> =
         prefs.getString("list", "").orEmpty().lines().mapNotNull {
-            val p = it.split("|", limit = 2)
+            val p = it.split("|", limit = 3)
             val f = p.getOrNull(0)?.toIntOrNull() ?: return@mapNotNull null
-            FmFavorite(p.getOrElse(1) { "" }.ifBlank { formatMhz(f) }, f)
+            FmFavorite(p.getOrElse(1) { "" }.ifBlank { formatMhz(f) }, f, p.getOrElse(2) { "" })
         }
 
     companion object {
         private const val TAG = "FmController"
+
+        @Volatile private var instance: FmController? = null
+
+        /** One controller for the whole app: the screen and the widget share the frequency and the saved stations. */
+        fun get(context: Context): FmController =
+            instance ?: synchronized(this) { instance ?: FmController(context.applicationContext).also { instance = it } }
+
         const val TUNER_PKG = "com.acloud.stub.extradio"
         const val ACTION_FREQ_UPDATE = "action.send.to.launcher.update.freq"
         const val EXTRA_FREQ = "com.android.radio.widget.freq_volue"

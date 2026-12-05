@@ -129,6 +129,15 @@
         </activity>
 
 
+        <!-- invisible stop-over of the widget's FM button -->
+        <activity
+            android:name=".widget.FmLaunchActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
         <!-- Player Service -->
         <service
             android:name=".PlayerService"

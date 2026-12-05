@@ -323,6 +323,8 @@ class PlaybackConnection(
     /* Play / pause whatever is loaded. */
     fun togglePlay() {
         val controller = this.controller ?: return
+        // nothing loaded: play() would make the service try an empty address (ERROR_CODE_IO_FILE_NOT_FOUND)
+        if (controller.currentMediaItem == null) return
         if (controller.isPlaying) controller.pause() else controller.play()
     }
 

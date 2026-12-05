@@ -77,6 +77,8 @@ import com.jamal2367.urlradio.recording.StreamRecorder
 import com.jamal2367.urlradio.widget.requestTileUpdate
 import com.jamal2367.urlradio.widget.RadioTileState
 import com.jamal2367.urlradio.widget.RadioWidget
+import com.jamal2367.urlradio.ui.music.queryTracks
+import com.jamal2367.urlradio.ui.music.toMediaItem as localToMediaItem
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Deferred
 import kotlinx.coroutines.Dispatchers
@@ -194,8 +196,76 @@ class PlayerService : MediaLibraryService() {
                 togglePlayback()
                 return START_NOT_STICKY
             }
+            Keys.ACTION_NEXT -> {
+                skipFromWidget(next = true)
+                return START_NOT_STICKY
+            }
+            Keys.ACTION_PREVIOUS -> {
+                skipFromWidget(next = false)
+                return START_NOT_STICKY
+            }
+            Keys.ACTION_PAUSE -> {
+                player.pause()
+                return START_NOT_STICKY
+            }
+            Keys.ACTION_SOURCE_URL -> {
+                selectUrlSource()
+                return START_NOT_STICKY
+            }
+            Keys.ACTION_SOURCE_LOCAL -> {
+                selectLocalSource()
+                return START_NOT_STICKY
+            }
         }
         return super.onStartCommand(intent, flags, startId)
+    }
+
+
+    /* The widget's back / next: nothing loaded yet means "start the last station" */
+    private fun skipFromWidget(next: Boolean) {
+        if (player.currentMediaItem == null) {
+            togglePlayback()
+            return
+        }
+        if (next) player.seekToNext() else player.seekToPrevious()
+        player.play()
+    }
+
+    /* Widget source "URL Radio": the station played last, unless a station is loaded already */
+    private fun selectUrlSource() {
+        val item = player.currentMediaItem
+        if (item != null && !item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
+            if (!player.playWhenReady) togglePlayback()
+            return
+        }
+        if (collection.stations.isEmpty()) return
+        player.setMediaItem(CollectionHelper.getRecent(this, collection))
+        player.prepare()
+        player.play()
+    }
+
+    /* Widget source "Local": the music queue again, from the track played last */
+    private fun selectLocalSource() {
+        val item = player.currentMediaItem
+        if (item != null && item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
+            if (!player.playWhenReady) player.play()
+            return
+        }
+        serviceScope.launch {
+            val tracks = withContext(Dispatchers.IO) { queryTracks(this@PlayerService) }
+            if (tracks.isEmpty()) {
+                com.jamal2367.urlradio.log.AppLog.d("Widget", "local source: no music found")
+                return@launch
+            }
+            val last = RadioWidget.lastLocalId(this@PlayerService)
+            val index = tracks.indexOfFirst { it.id.toString() == last }.coerceAtLeast(0)
+            // a window of the list around the start: a very long queue is not needed and slows the session down
+            val from = (index - 20).coerceAtLeast(0)
+            val window = tracks.subList(from, minOf(tracks.size, from + 200))
+            player.setMediaItems(window.map { localToMediaItem(it) }, index - from, 0L)
+            player.prepare()
+            player.play()
+        }
     }
 
 
@@ -223,7 +293,19 @@ class PlayerService : MediaLibraryService() {
         // button in the app shows. Waiting for actual sound left widget and tile lagging behind.
         val isActive: Boolean = player.playWhenReady &&
             player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
-        RadioWidget.update(this, station, isActive, metadataHistory.lastOrNull().orEmpty())
+        val item = player.currentMediaItem
+        val md = item?.mediaMetadata
+        RadioWidget.update(
+            this,
+            station,
+            isActive,
+            metadataHistory.lastOrNull().orEmpty(),
+            item?.mediaId,
+            md?.title?.toString().orEmpty(),
+            (md?.artist ?: md?.albumArtist)?.toString().orEmpty(),
+            md?.artworkData,
+            md?.artworkUri?.toString(),
+        )
         RadioTileState.update(
             isActive,
             station?.let { CollectionHelper.nameWithoutTags(it.name) },
@@ -549,6 +631,7 @@ class PlayerService : MediaLibraryService() {
         if (item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
             val title = item.mediaMetadata.title?.toString().orEmpty()
             val artist = item.mediaMetadata.artist?.toString().orEmpty()
+                .ifEmpty { item.mediaMetadata.albumArtist?.toString().orEmpty() }
             val art = item.mediaMetadata.artworkUri
             coverJob = serviceScope.launch {
                 val hasLocalArt = withContext(Dispatchers.IO) {
@@ -591,6 +674,7 @@ class PlayerService : MediaLibraryService() {
             }
         }.build()
         player.replaceMediaItem(player.currentMediaItemIndex, current.buildUpon().setMediaMetadata(md).build())
+        updateWidgets()
     }
 
     /* Updates metadata */
@@ -1004,6 +1088,8 @@ class PlayerService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             super.onMediaItemTransition(mediaItem, reason)
+            // the widget shows the new track or station right away
+            updateWidgets()
             // an in-place update of the same item (online cover) is not a new station
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId == baseItem?.mediaId) return
             // a recording belongs to one station

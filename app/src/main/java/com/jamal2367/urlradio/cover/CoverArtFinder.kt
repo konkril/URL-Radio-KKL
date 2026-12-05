@@ -52,6 +52,7 @@ object CoverArtFinder {
 
     // drops "(feat. X)", "[Remastered]", "- Radio Edit" and similar noise that spoils the search
     private fun clean(s: String): String = s
+        .replace(Regex("^\\s*\\d{1,3}\\s*[-._)]\\s*"), "") // leading track number: "01 - Aces High"
         .replace(Regex("\\(.*?\\)|\\[.*?]"), " ")
         .replace(Regex("(?i)\\b(feat|ft)\\.?\\s.*$"), " ")
         .replace(Regex("\\s+"), " ")

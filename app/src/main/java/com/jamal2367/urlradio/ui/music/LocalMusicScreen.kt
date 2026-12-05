@@ -61,6 +61,9 @@ data class LocalTrack(
     val artist: String,
     val uri: Uri,
     val albumArt: Uri?,
+    /** Artist guessed from the folder (Artist/Album/file) when the file has no artist tag; only a search hint. */
+    val guessedArtist: String = "",
+    val album: String = "",
 )
 
 /* How many tracks are put in the play queue at once (a longer queue could exceed IPC limits). */
@@ -218,7 +221,7 @@ fun LocalMusicScreen(
 }
 
 /* Builds the item the player service plays; the prefix keeps it apart from radio stations. */
-private fun toMediaItem(track: LocalTrack): MediaItem {
+internal fun toMediaItem(track: LocalTrack): MediaItem {
     return MediaItem.Builder()
         .setMediaId(Keys.LOCAL_MEDIA_PREFIX + track.id)
         .setUri(track.uri)
@@ -227,6 +230,8 @@ private fun toMediaItem(track: LocalTrack): MediaItem {
             MediaMetadata.Builder()
                 .setTitle(track.title)
                 .setArtist(track.artist)
+                .setAlbumArtist(track.guessedArtist.ifEmpty { null })
+                .setAlbumTitle(track.album.ifEmpty { null })
                 .setArtworkUri(track.albumArt)
                 .setIsPlayable(true)
                 .build()
@@ -235,13 +240,15 @@ private fun toMediaItem(track: LocalTrack): MediaItem {
 }
 
 /* Reads every music file the system has indexed. */
-private fun queryTracks(context: Context): List<LocalTrack> {
+internal fun queryTracks(context: Context): List<LocalTrack> {
     val result = mutableListOf<LocalTrack>()
     val projection = arrayOf(
         MediaStore.Audio.Media._ID,
         MediaStore.Audio.Media.TITLE,
         MediaStore.Audio.Media.ARTIST,
         MediaStore.Audio.Media.ALBUM_ID,
+        MediaStore.Audio.Media.ALBUM,
+        MediaStore.Audio.Media.DATA,
     )
     val albumArtBase: Uri = Uri.parse("content://media/external/audio/albumart")
     try {
@@ -256,9 +263,17 @@ private fun queryTracks(context: Context): List<LocalTrack> {
             val titleCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.TITLE)
             val artistCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ARTIST)
             val albumCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM_ID)
+            val albumNameCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.ALBUM)
+            val dataCol = cursor.getColumnIndexOrThrow(MediaStore.Audio.Media.DATA)
             while (cursor.moveToNext()) {
                 val id = cursor.getLong(idCol)
                 val artist = cursor.getString(artistCol).orEmpty()
+                val album = cursor.getString(albumNameCol).orEmpty().let { if (it == "<unknown>") "" else it }
+                // /storage/xxxx/Music/Artist/Album/01 - Song.mp3  ->  "Artist"
+                val parts = cursor.getString(dataCol).orEmpty().split('/')
+                val guessed = parts.getOrNull(parts.size - 3).orEmpty().takeIf {
+                    parts.size >= 6 && it.lowercase() !in setOf("music", "musica", "download", "downloads", "audio", "media", "0", "emulated", "storage", "sdcard")
+                }.orEmpty()
                 result.add(
                     LocalTrack(
                         id = id,
@@ -266,6 +281,8 @@ private fun queryTracks(context: Context): List<LocalTrack> {
                         artist = if (artist == "<unknown>") "" else artist,
                         uri = ContentUris.withAppendedId(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, id),
                         albumArt = ContentUris.withAppendedId(albumArtBase, cursor.getLong(albumCol)),
+                        guessedArtist = guessed,
+                        album = album,
                     )
                 )
             }

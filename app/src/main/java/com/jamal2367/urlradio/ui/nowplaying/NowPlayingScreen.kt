@@ -61,6 +61,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import coil3.compose.AsyncImage
+import kotlinx.coroutines.launch
 import com.jamal2367.urlradio.Keys
 import com.jamal2367.urlradio.R
 import com.jamal2367.urlradio.fm.FmController
@@ -80,10 +81,16 @@ fun NowPlayingScreen(
     modifier: Modifier = Modifier,
 ) {
     val context = LocalContext.current
-    val fm = remember { FmController(context.applicationContext) }
-    DisposableEffect(fm) {
-        fm.start()
-        onDispose { fm.stop() }
+    val fm = remember { FmController.get(context) }
+    val scope = androidx.compose.runtime.rememberCoroutineScope()
+    // the logo of the saved station that is tuned right now
+    val pickLogo = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        if (uri != null) {
+            val khz = fm.freqKhz.value
+            scope.launch(kotlinx.coroutines.Dispatchers.IO) { fm.importLogo(khz, uri) }
+        }
     }
     val freq by fm.freqKhz.collectAsState()
     val favorites by fm.favorites.collectAsState()
@@ -99,6 +106,10 @@ fun NowPlayingScreen(
 
     fun choose(s: Source) {
         chosen = s.name
+        com.jamal2367.urlradio.widget.RadioWidget.setSource(
+            context,
+            when (s) { Source.Local -> com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL; Source.Url -> com.jamal2367.urlradio.widget.RadioWidget.Src.URL; Source.Fm -> com.jamal2367.urlradio.widget.RadioWidget.Src.FM }
+        )
         if (s == Source.Fm) {
             // the tuner takes over the sound; stop our own player first
             if (playback.isPlaying) onTogglePlay()
@@ -123,7 +134,10 @@ fun NowPlayingScreen(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            if (source == Source.Fm) {
+            val fmLogo = if (source == Source.Fm) favorites.firstOrNull { it.freqKhz == freq }?.logo.orEmpty() else ""
+            if (source == Source.Fm && fmLogo.isNotEmpty()) {
+                AsyncImage(model = fmLogo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+            } else if (source == Source.Fm) {
                 Text(
                     text = if (freq > 0) FmController.formatMhz(freq) else "FM",
                     fontSize = 72.sp,
@@ -190,7 +204,12 @@ fun NowPlayingScreen(
                     OutlinedButton(onClick = { fm.step(true) }) { Text("+ 0.1") }
                     val saved = favorites.firstOrNull { it.freqKhz == freq }
                     if (saved == null) FilledTonalButton(onClick = { fm.saveCurrent("") }, enabled = freq > 0) { Text("Guardar emisora") }
-                    else OutlinedButton(onClick = { fm.remove(saved) }) { Text("Quitar de guardadas") }
+                    else {
+                        OutlinedButton(onClick = { fm.remove(saved) }) { Text("Quitar de guardadas") }
+                        OutlinedButton(onClick = {
+                            pickLogo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        }) { Text(if (saved.logo.isEmpty()) "Poner logo" else "Cambiar logo") }
+                    }
                 }
                 if (favorites.isNotEmpty()) {
                     Spacer(Modifier.height(12.dp))

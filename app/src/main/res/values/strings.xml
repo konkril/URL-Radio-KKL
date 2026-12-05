@@ -171,7 +171,7 @@
     <string name="stations_search_hint">Search your stations</string>
     <string name="stations_search_clear">Clear search</string>
     <string name="stations_search_no_results">No station matches “%1$s”.</string>
-    <string name="widget_description">Station, current title and play / stop</string>
+    <string name="widget_description">Cover, back / play / next and source selector (Local, URL Radio, FM)</string>
     <string name="widget_nothing_playing">Not playing</string>
     <string name="widget_no_station">Add a station in the app</string>
     <string name="widget_playing">Playing</string>

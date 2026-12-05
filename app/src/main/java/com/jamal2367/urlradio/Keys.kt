@@ -34,6 +34,11 @@ object Keys {
     const val ACTION_START: String = "com.jamal2367.urlradio.action.START"
     // sent to PlayerService by the widget / quick settings tile
     const val ACTION_TOGGLE_PLAYBACK: String = "com.jamal2367.urlradio.action.TOGGLE_PLAYBACK"
+    const val ACTION_NEXT: String = "com.jamal2367.urlradio.action.NEXT"
+    const val ACTION_PREVIOUS: String = "com.jamal2367.urlradio.action.PREVIOUS"
+    const val ACTION_PAUSE: String = "com.jamal2367.urlradio.action.PAUSE"
+    const val ACTION_SOURCE_LOCAL: String = "com.jamal2367.urlradio.action.SOURCE_LOCAL"
+    const val ACTION_SOURCE_URL: String = "com.jamal2367.urlradio.action.SOURCE_URL"
 
     // intent extras
     const val EXTRA_STATION_UUID: String = "STATION_UUID"
