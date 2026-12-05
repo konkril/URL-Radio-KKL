@@ -92,11 +92,12 @@ import com.jamal2367.urlradio.ui.music.LocalMusicScreen
 import com.jamal2367.urlradio.ui.player.PlayerPane
 import com.jamal2367.urlradio.ui.settings.SettingsCallbacks
 import com.jamal2367.urlradio.ui.settings.SettingsScreen
+import com.jamal2367.urlradio.ui.nowplaying.NowPlayingScreen
 import com.jamal2367.urlradio.ui.stations.StationListScreen
 import kotlin.time.Duration.Companion.milliseconds
 
 /** Which top-level surface is showing. */
-enum class AppScreen { Stations, Settings, Music }
+enum class AppScreen { NowPlaying, Stations, Settings, Music }
 
 /**
  * Rotation recreates the activity (see the note on the manifest's activity entry), so the
@@ -166,7 +167,7 @@ fun UrlRadioApp(
     dialogs: @Composable () -> Unit,
 ) {
     var screen by rememberSaveable(stateSaver = AppScreenSaver) {
-        mutableStateOf(AppScreen.Stations)
+        mutableStateOf(AppScreen.NowPlaying)
     }
     // Held here rather than inside StationsPane: the compact and the wide layout call that
     // composable from two different places, so a savable inside it would be filed under two
@@ -191,10 +192,11 @@ fun UrlRadioApp(
 
     // Back first collapses the expanded player, then leaves settings, matching the old
     // onBackPressed behavior of minimizing the sheet before the activity handled back.
-    BackHandler(enabled = playerExpanded || screen != AppScreen.Stations) {
+    BackHandler(enabled = playerExpanded || screen != AppScreen.NowPlaying) {
         when {
             playerExpanded -> playerExpanded = false
-            else -> screen = AppScreen.Stations
+            screen == AppScreen.Settings -> screen = AppScreen.Stations
+            else -> screen = AppScreen.NowPlaying
         }
     }
 
@@ -211,7 +213,7 @@ fun UrlRadioApp(
                 MediumFlexibleTopAppBar(
                     title = { Text("M\u00fasica local") },
                     navigationIcon = {
-                        IconButton(onClick = { screen = AppScreen.Stations }) {
+                        IconButton(onClick = { screen = AppScreen.NowPlaying }) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_chevron_left_24dp),
                                 contentDescription = null,
@@ -240,7 +242,18 @@ fun UrlRadioApp(
             }
         },
     ) { padding ->
-        if (screen == AppScreen.Music) {
+        if (screen == AppScreen.NowPlaying) {
+            NowPlayingScreen(
+                playback = state.playback,
+                onTogglePlay = actions.onToggleLocalPlay,
+                onNext = actions.onNextLocal,
+                onPrevious = actions.onPreviousLocal,
+                onOpenMusic = { screen = AppScreen.Music },
+                onOpenStations = { screen = AppScreen.Stations },
+                contentPadding = padding,
+                modifier = Modifier.fillMaxSize(),
+            )
+        } else if (screen == AppScreen.Music) {
             LocalMusicScreen(
                 playback = state.playback,
                 onPlay = actions.onPlayLocal,

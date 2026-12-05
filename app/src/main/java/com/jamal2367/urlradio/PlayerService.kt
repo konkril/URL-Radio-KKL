@@ -35,6 +35,7 @@ import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.Metadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -86,6 +87,8 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.async
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import com.jamal2367.urlradio.cover.CoverArtFinder
 
 
 /*
@@ -532,6 +535,64 @@ class PlayerService : MediaLibraryService() {
     }
 
 
+
+    /* ---- online cover art ---- */
+    private var coverJob: Job? = null
+    // the item as it was built, before any online cover was put on it (its artwork is the fallback)
+    private var baseItem: MediaItem? = null
+
+    private fun onItemForCover(item: MediaItem?) {
+        if (item == null) return
+        if (item.mediaId == baseItem?.mediaId) return
+        baseItem = item
+        coverJob?.cancel()
+        if (item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
+            val title = item.mediaMetadata.title?.toString().orEmpty()
+            val artist = item.mediaMetadata.artist?.toString().orEmpty()
+            val art = item.mediaMetadata.artworkUri
+            coverJob = serviceScope.launch {
+                val hasLocalArt = withContext(Dispatchers.IO) {
+                    art != null && runCatching { contentResolver.openInputStream(art)?.use { true } ?: false }.getOrDefault(false)
+                }
+                if (!hasLocalArt) searchCover(item.mediaId, artist, title)
+            }
+        }
+    }
+
+    /* Radio: the stream says "Artist - Title" */
+    private fun requestRadioCover(streamTitle: String) {
+        val item = player.currentMediaItem ?: return
+        if (item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) return
+        val stationName = item.mediaMetadata.artist?.toString().orEmpty()
+        if (streamTitle.isBlank() || streamTitle.trim() == stationName.trim()) { putCover(item.mediaId, null); return }
+        val (artist, title) = CoverArtFinder.split(streamTitle)
+        coverJob?.cancel()
+        coverJob = serviceScope.launch { searchCover(item.mediaId, artist, title) }
+    }
+
+    private suspend fun searchCover(mediaId: String, artist: String, title: String) {
+        val bytes = withContext(Dispatchers.IO) { CoverArtFinder.find(artist, title) }
+        com.jamal2367.urlradio.log.AppLog.d("Cover", "'$artist' / '$title' -> ${bytes?.size ?: 0} bytes")
+        putCover(mediaId, bytes)
+    }
+
+    /* Puts the cover on the playing item (null restores the original artwork). Same URI, so ExoPlayer updates the item in place. */
+    private fun putCover(mediaId: String, bytes: ByteArray?) {
+        val current = player.currentMediaItem ?: return
+        if (current.mediaId != mediaId) return
+        val base = baseItem?.takeIf { it.mediaId == mediaId } ?: return
+        val md = current.mediaMetadata.buildUpon().apply {
+            if (bytes != null) {
+                setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
+                setArtworkUri(null)
+            } else {
+                setArtworkData(base.mediaMetadata.artworkData, base.mediaMetadata.artworkDataType)
+                setArtworkUri(base.mediaMetadata.artworkUri)
+            }
+        }.build()
+        player.replaceMediaItem(player.currentMediaItemIndex, current.buildUpon().setMediaMetadata(md).build())
+    }
+
     /* Updates metadata */
     private fun updateMetadata(metadata: String = String()) {
         /*
@@ -551,6 +612,7 @@ class PlayerService : MediaLibraryService() {
         }
         // append metadata to metadata history
         metadataHistory.add(metadataString)
+        if (this::player.isInitialized) requestRadioCover(metadata.trim())
         // trim metadata list
         if (metadataHistory.size > Keys.DEFAULT_SIZE_OF_METADATA_HISTORY) {
             metadataHistory.removeAt(0)
@@ -942,13 +1004,17 @@ class PlayerService : MediaLibraryService() {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             super.onMediaItemTransition(mediaItem, reason)
+            // an in-place update of the same item (online cover) is not a new station
+            if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId == baseItem?.mediaId) return
             // a recording belongs to one station
             stopRecording()
+            onItemForCover(mediaItem)
         }
 
         override fun onPlayerError(error: PlaybackException) {
             super.onPlayerError(error)
             Log.d(tag, "PlayerError occurred: ${error.errorCodeName}")
+            com.jamal2367.urlradio.log.AppLog.e("Player", "error ${error.errorCodeName}", error)
             // a dropped connection (hotspot or Bluetooth link hiccup) must not leave the radio silent
             if (isNetworkError(error) && player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) scheduleReconnect()
         }

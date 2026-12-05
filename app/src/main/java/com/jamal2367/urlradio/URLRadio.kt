@@ -32,6 +32,7 @@ class URLRadio : Application() {
         super.onCreate()
         Log.v(tag, "URLRadio application started.")
         initPreferences()
+        com.jamal2367.urlradio.log.AppLog.init(this)
         // The light/dark decision is no longer pushed into AppCompatDelegate here. The
         // Compose theme reads the preference itself, so it also follows a change made in
         // settings without recreating the activity.

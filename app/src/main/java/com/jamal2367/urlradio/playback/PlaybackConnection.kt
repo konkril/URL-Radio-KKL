@@ -96,6 +96,8 @@ class PlaybackConnection(
                 it.copy(
                     mediaTitle = mediaMetadata.title?.toString().orEmpty(),
                     mediaArtist = mediaMetadata.artist?.toString().orEmpty(),
+                    artworkData = mediaMetadata.artworkData,
+                    artworkUri = mediaMetadata.artworkUri?.toString(),
                 )
             }
         }
@@ -178,6 +180,10 @@ class PlaybackConnection(
                 stationUuid = controller.currentMediaItem?.mediaId.orEmpty(),
                 isPlaying = controller.isPlaying,
                 isBuffering = controller.playWhenReady && !controller.isPlaying,
+                mediaTitle = controller.mediaMetadata.title?.toString().orEmpty(),
+                mediaArtist = controller.mediaMetadata.artist?.toString().orEmpty(),
+                artworkData = controller.mediaMetadata.artworkData,
+                artworkUri = controller.mediaMetadata.artworkUri?.toString(),
             )
         }
         refreshMetadataHistory()

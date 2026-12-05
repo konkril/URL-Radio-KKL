@@ -43,6 +43,9 @@ data class PlaybackUiState(
     /** Title and artist of the item the player holds (used by the local music screen). */
     val mediaTitle: String = "",
     val mediaArtist: String = "",
+    /** Cover of the playing item: embedded bytes (online cover / station logo) or a content/http URI. */
+    val artworkData: ByteArray? = null,
+    val artworkUri: String? = null,
 ) {
 
     /** The newest metadata line, falling back to an empty string. */
