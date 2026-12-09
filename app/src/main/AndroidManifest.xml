@@ -138,25 +138,15 @@
         </activity>
 
 
-        <!-- light home screen: opens as an app ("URL Radio Inicio") and can also be chosen as the device's home -->
+        <!-- the light launcher is not offered as an app or as a home screen (kept in the code, inactive) -->
         <activity
             android:name=".launcher.LauncherActivity"
-            android:exported="true"
+            android:exported="false"
             android:label="URL Radio Inicio"
             android:launchMode="singleTask"
             android:stateNotNeeded="true"
             android:taskAffinity="com.jamal2367.urlradio.home"
-            android:theme="@style/AppTheme">
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.LAUNCHER" />
-            </intent-filter>
-            <intent-filter>
-                <action android:name="android.intent.action.MAIN" />
-                <category android:name="android.intent.category.HOME" />
-                <category android:name="android.intent.category.DEFAULT" />
-            </intent-filter>
-        </activity>
+            android:theme="@style/AppTheme" />
 
         <!-- invisible stop-over of the widget's FM button -->
         <activity

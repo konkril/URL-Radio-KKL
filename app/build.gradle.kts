@@ -45,8 +45,11 @@ android {
 
     buildTypes {
         debug {
-            isMinifyEnabled = false
-            isShrinkResources = false
+            // the head unit is slow: a minified, non-debuggable build (still signed with the debug key,
+            // so it installs over the previous one) reacts much faster than a plain debug build
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
             isCrunchPngs = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             applicationIdSuffix = ".debug"
