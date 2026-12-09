@@ -232,7 +232,6 @@ internal fun toMediaItem(track: LocalTrack): MediaItem {
                 .setArtist(track.artist)
                 .setAlbumArtist(track.guessedArtist.ifEmpty { null })
                 .setAlbumTitle(track.album.ifEmpty { null })
-                .setArtworkUri(track.albumArt)
                 .setIsPlayable(true)
                 .build()
         )

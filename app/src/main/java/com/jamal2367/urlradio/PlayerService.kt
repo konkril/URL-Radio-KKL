@@ -632,12 +632,29 @@ class PlayerService : MediaLibraryService() {
             val title = item.mediaMetadata.title?.toString().orEmpty()
             val artist = item.mediaMetadata.artist?.toString().orEmpty()
                 .ifEmpty { item.mediaMetadata.albumArtist?.toString().orEmpty() }
-            val art = item.mediaMetadata.artworkUri
+            val uri = item.localConfiguration?.uri
             coverJob = serviceScope.launch {
-                val hasLocalArt = withContext(Dispatchers.IO) {
-                    art != null && runCatching { contentResolver.openInputStream(art)?.use { true } ?: false }.getOrDefault(false)
+                // 1) the picture inside the file (the system's album-art URI is not readable by apps here)
+                val embedded = withContext(Dispatchers.IO) {
+                    uri?.let {
+                        runCatching {
+                            val r = android.media.MediaMetadataRetriever()
+                            try {
+                                r.setDataSource(this@PlayerService, it)
+                                r.embeddedPicture
+                            } finally {
+                                r.release()
+                            }
+                        }.getOrNull()
+                    }
                 }
-                if (!hasLocalArt) searchCover(item.mediaId, artist, title)
+                if (embedded != null && embedded.size in 2_000..2_000_000) {
+                    com.jamal2367.urlradio.log.AppLog.d("Cover", "'$title' -> embedded ${embedded.size} bytes")
+                    putCover(item.mediaId, embedded)
+                } else {
+                    // 2) the internet
+                    searchCover(item.mediaId, artist, title)
+                }
             }
         }
     }

@@ -38,13 +38,15 @@ object CoverArtFinder {
     }
 
     fun find(artist: String, title: String): ByteArray? {
-        val a = clean(artist)
+        val a = cleanArtist(artist)
         val t = clean(title)
         if (t.isEmpty()) return null
         val key = "$a|$t".lowercase()
         cache.get(key)?.let { return it.takeIf { b -> b.isNotEmpty() } }
         val url = runCatching { itunes(a, t) }.getOrNull()
             ?: runCatching { deezer(a, t) }.getOrNull()
+            // the artist came from a folder name and may be wrong: try the song alone
+            ?: if (a.isNotEmpty()) runCatching { itunes("", t) }.getOrNull() else null
         val bytes = url?.let { runCatching { download(it) }.getOrNull() }
         cache.put(key, bytes ?: ByteArray(0))
         return bytes
@@ -57,6 +59,15 @@ object CoverArtFinder {
         .replace(Regex("(?i)\\b(feat|ft)\\.?\\s.*$"), " ")
         .replace(Regex("\\s+"), " ")
         .trim()
+
+    // folder names like "IRON MAIDEN - DISCOGRAPHY (1980-15) [CHANNEL NEO]" -> "IRON MAIDEN"
+    private fun cleanArtist(s: String): String {
+        var r = clean(s)
+        val dash = r.indexOf(" - ")
+        if (dash > 0) r = r.substring(0, dash)
+        r = r.replace(Regex("(?i)\\b(discograph(y|ia)|discograf[ií]a|complete|collection|colecci[oó]n|greatest hits|flac|mp3)\\b.*$"), " ")
+        return r.replace(Regex("\\s+"), " ").trim()
+    }
 
     private fun get(url: String): String? {
         val req = Request.Builder().url(url).header("User-Agent", "URLRadio-Navara/1.0").build()
@@ -71,6 +82,7 @@ object CoverArtFinder {
             val o = results.getJSONObject(i)
             // when an artist is known it has to be part of the hit - avoids covers of other songs with the same title
             if (artist.isNotEmpty() && !o.optString("artistName").contains(artist.take(8), ignoreCase = true)) continue
+            if (artist.isEmpty() && !o.optString("trackName").contains(title.take(12), ignoreCase = true)) continue
             val art = o.optString("artworkUrl100")
             if (art.isNotEmpty()) return art.replace("100x100bb", "600x600bb")
         }

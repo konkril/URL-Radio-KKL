@@ -44,7 +44,12 @@ class RadioWidget : AppWidgetProvider() {
 
     /* The launcher asks for content: the widget was placed, resized, or the device restarted */
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
-        appWidgetManager.updateAppWidget(appWidgetIds, buildViews(context, state ?: loadSavedState(context)))
+        com.jamal2367.urlradio.log.AppLog.d("Widget", "launcher asks for content: ${appWidgetIds.joinToString()}")
+        try {
+            appWidgetManager.updateAppWidget(appWidgetIds, buildViews(context, state ?: loadSavedState(context)))
+        } catch (e: Throwable) {
+            com.jamal2367.urlradio.log.AppLog.e("Widget", "onUpdate failed", e)
+        }
     }
 
     /* Resized: the layout adapts by itself, the content is simply drawn again */
@@ -168,7 +173,11 @@ class RadioWidget : AppWidgetProvider() {
             val manager: AppWidgetManager = AppWidgetManager.getInstance(context) ?: return
             val ids: IntArray = manager.getAppWidgetIds(ComponentName(context, RadioWidget::class.java))
             if (ids.isEmpty()) return
-            manager.updateAppWidget(ids, buildViews(context, state ?: loadSavedState(context)))
+            try {
+                manager.updateAppWidget(ids, buildViews(context, state ?: loadSavedState(context)))
+            } catch (e: Throwable) {
+                com.jamal2367.urlradio.log.AppLog.e("Widget", "update failed", e)
+            }
         }
 
         /* After a restart of the process: the station and title that were saved */
@@ -184,7 +193,23 @@ class RadioWidget : AppWidgetProvider() {
 
         /* ---- drawing ---- */
 
-        private fun buildViews(context: Context, s: WidgetState): RemoteViews {
+        /* Never lets a drawing problem reach the launcher: it is logged and a plain widget is shown instead */
+        private fun buildViews(context: Context, s: WidgetState): RemoteViews =
+            try {
+                buildFullViews(context, s)
+            } catch (e: Throwable) {
+                com.jamal2367.urlradio.log.AppLog.e("Widget", "could not draw the widget", e)
+                RemoteViews(context.packageName, R.layout.widget_player).apply {
+                    setTextViewText(R.id.widget_title, "URL Radio")
+                    setTextViewText(R.id.widget_station, "Toca para abrir")
+                    setOnClickPendingIntent(
+                        R.id.widget_root,
+                        PendingIntent.getActivity(context, REQUEST_OPEN, Intent(context, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                    )
+                }
+            }
+
+        private fun buildFullViews(context: Context, s: WidgetState): RemoteViews {
             val views = RemoteViews(context.packageName, R.layout.widget_player)
             val src = source(context)
             val fm = FmController.get(context)

@@ -92,6 +92,7 @@ fun NowPlayingScreen(
             scope.launch(kotlinx.coroutines.Dispatchers.IO) { fm.importLogo(khz, uri) }
         }
     }
+    var showManual by remember { mutableStateOf(false) }
     val freq by fm.freqKhz.collectAsState()
     val favorites by fm.favorites.collectAsState()
 
@@ -115,6 +116,18 @@ fun NowPlayingScreen(
             if (playback.isPlaying) onTogglePlay()
             fm.openTuner()
         }
+    }
+
+    if (showManual) {
+        ManualFmDialog(
+            onDismiss = { showManual = false },
+            onConfirm = { khz, name ->
+                showManual = false
+                // the tuner opened when FM was chosen; the exact frequency is set and kept right away
+                fm.tune(khz)
+                fm.saveCurrent(name)
+            },
+        )
     }
 
     Row(
@@ -199,7 +212,12 @@ fun NowPlayingScreen(
 
             if (source == Source.Fm) {
                 Spacer(Modifier.height(16.dp))
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(
+                    modifier = Modifier.horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    FilledTonalButton(onClick = { showManual = true }) { Text("Escribir frecuencia") }
                     OutlinedButton(onClick = { fm.step(false) }) { Text("− 0.1") }
                     OutlinedButton(onClick = { fm.step(true) }) { Text("+ 0.1") }
                     val saved = favorites.firstOrNull { it.freqKhz == freq }
@@ -285,4 +303,51 @@ private fun GlyphIcon(kind: Glyph, color: Color) {
             }
         }
     }
+}
+
+
+/* Types the frequency (e.g. 96.3): it is tuned and saved right away; the name is suggested from the list of Santiago */
+@Composable
+private fun ManualFmDialog(onDismiss: () -> Unit, onConfirm: (Int, String) -> Unit) {
+    var text by remember { mutableStateOf("") }
+    var name by remember { mutableStateOf("") }
+    var nameEdited by remember { mutableStateOf(false) }
+    val khz = parseMhz(text)
+    androidx.compose.material3.AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Emisora FM") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                androidx.compose.material3.OutlinedTextField(
+                    value = text,
+                    onValueChange = {
+                        text = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(6)
+                        if (!nameEdited) name = FmController.suggestedName(parseMhz(text)).orEmpty()
+                    },
+                    label = { Text("Frecuencia en MHz, por ejemplo 96.3") },
+                    singleLine = true,
+                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
+                )
+                androidx.compose.material3.OutlinedTextField(
+                    value = name,
+                    onValueChange = { name = it; nameEdited = true },
+                    label = { Text("Nombre (opcional)") },
+                    singleLine = true,
+                )
+            }
+        },
+        confirmButton = {
+            androidx.compose.material3.TextButton(enabled = khz != null, onClick = { khz?.let { onConfirm(it, name.trim()) } }) {
+                Text("Sintonizar y guardar")
+            }
+        },
+        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancelar") } },
+    )
+}
+
+/* "96.3" or "96,3" -> 96300 kHz; null when it is not inside the FM band */
+private fun parseMhz(s: String): Int? {
+    val v = s.replace(',', '.').toDoubleOrNull() ?: return null
+    val khz = (Math.round(v * 10) * 100).toInt()
+    return khz.takeIf { it in 87_500..108_000 }
 }

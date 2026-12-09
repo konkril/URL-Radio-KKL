@@ -53,6 +53,7 @@ class FmController(private val context: Context) {
     fun start() {
         if (registered) return
         registered = true
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "listening to the tuner")
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_FREQ_UPDATE), ContextCompat.RECEIVER_EXPORTED)
     }
 
@@ -64,9 +65,14 @@ class FmController(private val context: Context) {
 
     /** Opens the tuner app (also starts the tuner). Needed once, the tuner ignores commands while closed. */
     fun openTuner() {
-        context.startActivity(
-            Intent().setComponent(ComponentName(TUNER_PKG, "$TUNER_PKG.QtActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        )
+        try {
+            context.startActivity(
+                Intent().setComponent(ComponentName(TUNER_PKG, "$TUNER_PKG.QtActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            )
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "tuner opened")
+        } catch (e: Exception) {
+            com.jamal2367.urlradio.log.AppLog.e(TAG, "could not open the tuner", e)
+        }
     }
 
     /** Next / previous station that has a signal. */
@@ -100,7 +106,7 @@ class FmController(private val context: Context) {
         val f = _freqKhz.value
         if (f <= 0) return
         val old = _favorites.value.firstOrNull { it.freqKhz == f }
-        val list = _favorites.value.filterNot { it.freqKhz == f } + FmFavorite(name.ifBlank { formatMhz(f) }, f, old?.logo.orEmpty())
+        val list = _favorites.value.filterNot { it.freqKhz == f } + FmFavorite(name.ifBlank { old?.name ?: FmStations.nameFor(f) ?: formatMhz(f) }, f, old?.logo.orEmpty())
         persist(list.sortedBy { it.freqKhz })
     }
 
@@ -162,6 +168,8 @@ class FmController(private val context: Context) {
         const val TUNER_PKG = "com.acloud.stub.extradio"
         const val ACTION_FREQ_UPDATE = "action.send.to.launcher.update.freq"
         const val EXTRA_FREQ = "com.android.radio.widget.freq_volue"
+
+        fun suggestedName(khz: Int?): String? = FmStations.nameFor(khz)
 
         fun formatMhz(khz: Int): String = "%.1f".format(khz / 1000.0)
 
