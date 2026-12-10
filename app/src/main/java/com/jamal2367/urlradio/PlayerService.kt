@@ -181,6 +181,7 @@ class PlayerService : MediaLibraryService() {
         // saves a recording that is still running
         recordingTimerHandler.removeCallbacks(recordingTimerRunnable)
         recorder.release()
+        announceAudioSession(false)
         // player.removeAnalyticsListener(analyticsListener)
         player.removeListener(playerListener)
         player.release()
@@ -1032,6 +1033,7 @@ class PlayerService : MediaLibraryService() {
 
         override fun onIsPlayingChanged(isPlaying: Boolean) {
             super.onIsPlayingChanged(isPlaying)
+            announceAudioSession(isPlaying)
             // store state of playback
             val currentMediaId: String = player.currentMediaItem?.mediaId ?: String()
             PreferencesHelper.saveIsPlaying(isPlaying)
@@ -1323,12 +1325,28 @@ class PlayerService : MediaLibraryService() {
         ) {
             super.onAudioSessionIdChanged(eventTime, audioSessionId)
             // integrate with system equalizer (AudioFX)
-            val intent = Intent(AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION)
-            intent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, audioSessionId)
+            lastAudioSessionId = audioSessionId
+            announceAudioSession(player.isPlaying)
+        }
+    }
+
+    // Último id de sesión de audio de ExoPlayer; lo usan los visualizadores/ecualizadores externos
+    private var lastAudioSessionId: Int = 0
+
+    /* Avisa al sistema (y a Car Launcher) de la sesión de audio: abierta al sonar, cerrada al parar */
+    private fun announceAudioSession(open: Boolean) {
+        val id = lastAudioSessionId
+        if (id == 0) return
+        try {
+            val action = if (open) AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION
+            else AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION
+            val intent = Intent(action)
+            intent.putExtra(AudioEffect.EXTRA_AUDIO_SESSION, id)
             intent.putExtra(AudioEffect.EXTRA_PACKAGE_NAME, packageName)
             intent.putExtra(AudioEffect.EXTRA_CONTENT_TYPE, AudioEffect.CONTENT_TYPE_MUSIC)
             sendBroadcast(intent)
-            // note: remember to broadcast AudioEffect.ACTION_CLOSE_AUDIO_EFFECT_CONTROL_SESSION, when not needed anymore
+        } catch (e: Exception) {
+            Log.w(tag, "No se pudo avisar la sesión de audio: ${e.message}")
         }
     }
 }
