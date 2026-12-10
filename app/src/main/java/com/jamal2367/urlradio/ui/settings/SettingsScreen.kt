@@ -149,6 +149,30 @@ fun SettingsScreen(
                     checked = fmLogos,
                     onCheckedChange = { fmLogos = it; com.jamal2367.urlradio.PlayerOptions.setFmLogosOnline(ctx, it) },
                 )
+                var micOk by remember { mutableStateOf(com.jamal2367.urlradio.widget.VisualizerEngine.hasPermission(ctx)) }
+                val micLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    micOk = granted
+                    com.jamal2367.urlradio.widget.VisualizerEngine.evaluate(ctx)
+                    if (!granted) {
+                        // si el sistema no muestra el aviso, se abre la pantalla de permisos de la app
+                        ctx.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(android.net.Uri.fromParts("package", ctx.packageName, null))
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                SettingsRow(
+                    title = "Visualizador: permiso de micrófono",
+                    summary = if (micOk) "Concedido. El widget Visualizador se mueve con el sonido" else "Necesario para que el widget Visualizador lea el audio. No se graba nada",
+                    icon = R.drawable.ic_music_note_24dp,
+                    onClick = {
+                        if (micOk) com.jamal2367.urlradio.widget.VisualizerEngine.evaluate(ctx)
+                        else micLauncher.launch(android.Manifest.permission.RECORD_AUDIO)
+                    },
+                )
             }
         }
 

@@ -1336,6 +1336,8 @@ class PlayerService : MediaLibraryService() {
     /* Avisa al sistema (y a Car Launcher) de la sesión de audio: abierta al sonar, cerrada al parar */
     private fun announceAudioSession(open: Boolean) {
         val id = lastAudioSessionId
+        // el visualizador propio (widget) lee el mismo audio
+        try { com.jamal2367.urlradio.widget.VisualizerEngine.update(this, id, open) } catch (_: Throwable) {}
         if (id == 0) return
         try {
             val action = if (open) AudioEffect.ACTION_OPEN_AUDIO_EFFECT_CONTROL_SESSION

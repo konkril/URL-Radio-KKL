@@ -7,6 +7,8 @@
         tools:ignore="ForegroundServicesPolicy" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
     <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE"
         android:maxSdkVersion="32" />
@@ -206,6 +208,19 @@
             <meta-data
                 android:name="android.appwidget.provider"
                 android:resource="@xml/widget_player_info" />
+        </receiver>
+
+        <!-- home screen widget: music visualizer -->
+        <receiver
+            android:name=".widget.VisualizerWidget"
+            android:exported="false"
+            android:label="Visualizador">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_visualizer_info" />
         </receiver>
 
         <!-- handles completed downloads -->

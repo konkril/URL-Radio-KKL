@@ -136,6 +136,8 @@ class RadioWidget : AppWidgetProvider() {
 
         /* Draws the widget again from what it knows (the FM frequency or the saved stations changed) */
         fun refresh(context: Context) {
+            // the visualizer follows the chosen source (FM reads the general output)
+            try { VisualizerEngine.evaluate(context) } catch (_: Throwable) {}
             val manager: AppWidgetManager = AppWidgetManager.getInstance(context) ?: return
             val ids: IntArray = manager.getAppWidgetIds(ComponentName(context, RadioWidget::class.java))
             if (ids.isEmpty()) return
