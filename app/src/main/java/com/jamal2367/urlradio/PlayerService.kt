@@ -237,6 +237,7 @@ class PlayerService : MediaLibraryService() {
 
     /* Widget source "URL Radio": the station played last, unless a station is loaded already */
     private fun selectUrlSource() {
+        RadioWidget.setSource(this, RadioWidget.Src.URL)
         val item = player.currentMediaItem
         if (item != null && !item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
             if (!player.playWhenReady) togglePlayback()
@@ -250,6 +251,7 @@ class PlayerService : MediaLibraryService() {
 
     /* Source "Local": the track played last, then the rest of the music in random order */
     private fun selectLocalSource() {
+        RadioWidget.setSource(this, RadioWidget.Src.LOCAL)
         val item = player.currentMediaItem
         if (item != null && item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
             if (!player.playWhenReady) player.play()
@@ -1088,6 +1090,7 @@ class PlayerService : MediaLibraryService() {
 
         override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
             super.onPlayWhenReadyChanged(playWhenReady, reason)
+            logPlayWhenReady(playWhenReady, reason)
             // widget and tile follow the request right away, not only once sound comes
             updateWidgets()
             if (!playWhenReady) {
@@ -1328,6 +1331,62 @@ class PlayerService : MediaLibraryService() {
             lastAudioSessionId = audioSessionId
             announceAudioSession(player.isPlaying)
         }
+    }
+
+    /*
+     * Phone calls and other apps: the log says why playback stopped, and when the audio focus was
+     * lost during a call (audio mode other than normal) playback resumes by itself once the call is over;
+     * after a short sound of another app (unlock click of the phone) it resumes when that app is silent again.
+     */
+    private val focusHandler = Handler(Looper.getMainLooper())
+    private var focusWatchRunning = false
+
+    private fun logPlayWhenReady(playWhenReady: Boolean, reason: Int) {
+        val name = when (reason) {
+            Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST -> "user"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS -> "audio focus lost"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY -> "audio becoming noisy"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_REMOTE -> "remote (media session / buttons)"
+            Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> "end of item"
+            else -> "other ($reason)"
+        }
+        val mode = try { (getSystemService(AUDIO_SERVICE) as android.media.AudioManager).mode } catch (_: Throwable) { -99 }
+        com.jamal2367.urlradio.log.AppLog.d("Audio", "playWhenReady=$playWhenReady reason=$name audioMode=$mode")
+        if (!playWhenReady && reason == Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS) watchForCallEnd()
+    }
+
+    private fun watchForCallEnd() {
+        if (focusWatchRunning) return
+        focusWatchRunning = true
+        val am = getSystemService(AUDIO_SERVICE) as android.media.AudioManager
+        var sawCall = false
+        var polls = 0
+        val tick = object : Runnable {
+            override fun run() {
+                polls++
+                if (player.playWhenReady) { focusWatchRunning = false; return }
+                val mode = am.mode
+                if (mode != android.media.AudioManager.MODE_NORMAL) sawCall = true
+                if (sawCall && mode == android.media.AudioManager.MODE_NORMAL) {
+                    com.jamal2367.urlradio.log.AppLog.d("Audio", "the call ended: playback resumes")
+                    focusWatchRunning = false
+                    player.play()
+                    return
+                }
+                // a short sound of the phone (unlock click, notification) took the audio focus for good:
+                // once nobody plays music any more, our playback goes on
+                if (!sawCall && polls >= 2 && !am.isMusicActive) {
+                    com.jamal2367.urlradio.log.AppLog.d("Audio", "another app took the focus and stopped: playback resumes")
+                    focusWatchRunning = false
+                    player.play()
+                    return
+                }
+                // another app keeps playing: give up after 20 s; a call: wait up to 30 minutes
+                if ((!sawCall && polls > 13) || polls > 1200) { focusWatchRunning = false; return }
+                focusHandler.postDelayed(this, 1000)
+            }
+        }
+        focusHandler.postDelayed(tick, 800)
     }
 
     // Último id de sesión de audio de ExoPlayer; lo usan los visualizadores/ecualizadores externos

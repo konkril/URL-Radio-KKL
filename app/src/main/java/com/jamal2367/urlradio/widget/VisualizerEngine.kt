@@ -22,10 +22,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
-import android.graphics.LinearGradient
 import android.graphics.Paint
 import android.graphics.RectF
-import android.graphics.Shader
 import android.media.audiofx.Visualizer
 import android.widget.RemoteViews
 import androidx.core.content.ContextCompat
@@ -41,6 +39,7 @@ object VisualizerEngine {
 
     private const val TAG = "Visualizer"
     private const val BARS = 32
+    private const val ROWS = 12
     private const val BMP_W = 512
     private const val BMP_H = 160
     private const val PUSH_INTERVAL_MS = 90L
@@ -60,10 +59,8 @@ object VisualizerEngine {
 
     private val bitmap: Bitmap by lazy { Bitmap.createBitmap(BMP_W, BMP_H, Bitmap.Config.ARGB_8888) }
     private val canvas: Canvas by lazy { Canvas(bitmap) }
-    private val barPaint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val capPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; alpha = 220 }
+    private val brick = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rect = RectF()
-    private var shaderReady = false
 
 
     fun hasPermission(context: Context): Boolean =
@@ -178,28 +175,51 @@ object VisualizerEngine {
     }
 
     private fun draw() {
-        if (!shaderReady) {
-            barPaint.shader = LinearGradient(
-                0f, BMP_H.toFloat(), 0f, 0f,
-                intArrayOf(Color.parseColor("#1DE9B6"), Color.parseColor("#FFEB3B"), Color.parseColor("#FF5252")),
-                floatArrayOf(0f, 0.65f, 1f), Shader.TileMode.CLAMP
-            )
-            shaderReady = true
-        }
         canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        val slot = BMP_W.toFloat() / BARS
-        val gap = slot * 0.28f
-        val minH = 4f
-        for (i in 0 until BARS) {
-            val x = i * slot + gap / 2
-            val h = max(minH, levels[i] * (BMP_H - 8f))
-            rect.set(x, BMP_H - h, x + slot - gap, BMP_H.toFloat())
-            canvas.drawRoundRect(rect, 4f, 4f, barPaint)
-            val ph = max(minH + 6f, peaks[i] * (BMP_H - 8f) + 6f)
-            rect.set(x, BMP_H - ph - 3f, x + slot - gap, BMP_H - ph + 1f)
-            if (ph > h + 4f) canvas.drawRoundRect(rect, 2f, 2f, capPaint)
+        // bricks like Arkanoid: bass in the middle, treble at the sides, so the bars form a pyramid
+        val cols = BARS
+        val slot = BMP_W.toFloat() / cols
+        val gapX = slot * 0.16f
+        val rows = ROWS
+        val rowH = BMP_H.toFloat() / rows
+        val gapY = rowH * 0.18f
+        for (c in 0 until cols) {
+            // mirrored: column c reads band 'band' (0 = lowest) - center columns take the lowest bands
+            val d = kotlin.math.abs(c - (cols - 1) / 2f)          // distance from the center, 0..~15.5
+            val band = ((d / ((cols - 1) / 2f)) * (BARS - 1)).toInt().coerceIn(0, BARS - 1)
+            val lit = (levels[band] * rows).toInt().coerceIn(0, rows)
+            val peakRow = (peaks[band] * rows).toInt().coerceIn(0, rows)
+            val x = c * slot + gapX / 2
+            for (r in 0 until rows) {
+                val top = BMP_H - (r + 1) * rowH + gapY / 2
+                rect.set(x, top, x + slot - gapX, top + rowH - gapY)
+                val on = r < lit
+                val isPeak = r == peakRow - 1 && peakRow > lit
+                if (!on && !isPeak) {
+                    brick.color = Color.argb(28, 255, 255, 255)
+                } else {
+                    brick.color = rowColor(r, rows)
+                    if (isPeak) brick.alpha = 200
+                }
+                canvas.drawRoundRect(rect, 3f, 3f, brick)
+            }
         }
     }
+
+    /* green at the bottom, yellow, orange, red at the top */
+    private fun rowColor(r: Int, rows: Int): Int {
+        val t = r.toFloat() / (rows - 1)
+        return when {
+            t < 0.5f -> blend(Color.parseColor("#1DE9B6"), Color.parseColor("#FFEB3B"), t / 0.5f)
+            else -> blend(Color.parseColor("#FFEB3B"), Color.parseColor("#FF5252"), (t - 0.5f) / 0.5f)
+        }
+    }
+
+    private fun blend(a: Int, b: Int, t: Float): Int = Color.rgb(
+        (Color.red(a) + (Color.red(b) - Color.red(a)) * t).toInt(),
+        (Color.green(a) + (Color.green(b) - Color.green(a)) * t).toInt(),
+        (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt()
+    )
 
     private fun push(ctx: Context) {
         try {

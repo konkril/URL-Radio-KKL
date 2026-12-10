@@ -78,6 +78,9 @@ class RadioWidget : AppWidgetProvider() {
         private const val PREFS = "widget_state"
         private const val KEY_SOURCE = "source"
         private const val KEY_LAST_LOCAL = "last_local_id"
+        private const val KEY_FM_CHOSEN_AT = "fm_chosen_at"
+        // after choosing FM, our own player starting by itself (restart of the app, media keys) does not take the widget out of FM
+        private const val FM_STICKY_MS = 45_000L
 
 
         private const val REQUEST_OPEN = 5001
@@ -100,7 +103,11 @@ class RadioWidget : AppWidgetProvider() {
 
         /* Remembers the source and redraws. FM stays selected while the tuner has the sound. */
         fun setSource(context: Context, src: Src) {
-            prefs(context).edit().putString(KEY_SOURCE, src.name).apply()
+            prefs(context).edit()
+                .putString(KEY_SOURCE, src.name)
+                .putLong(KEY_FM_CHOSEN_AT, if (src == Src.FM) System.currentTimeMillis() else 0L)
+                .apply()
+            com.jamal2367.urlradio.log.AppLog.d("Widget", "source chosen: $src")
             refresh(context)
         }
 
@@ -126,7 +133,16 @@ class RadioWidget : AppWidgetProvider() {
             val isLocal = mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true
             if (isLocal && mediaId != null) prefs(context).edit().putString(KEY_LAST_LOCAL, mediaId.removePrefix(Keys.LOCAL_MEDIA_PREFIX)).apply()
             // whatever really plays decides the source; while paused the user's choice stays
-            if (isPlaying) prefs(context).edit().putString(KEY_SOURCE, (if (isLocal) Src.LOCAL else Src.URL).name).apply()
+            if (isPlaying) {
+                val wanted = if (isLocal) Src.LOCAL else Src.URL
+                val fmAge = System.currentTimeMillis() - prefs(context).getLong(KEY_FM_CHOSEN_AT, 0L)
+                if (source(context) == Src.FM && fmAge < FM_STICKY_MS) {
+                    com.jamal2367.urlradio.log.AppLog.d("Widget", "our player started $fmAge ms after choosing FM: staying in FM")
+                } else {
+                    if (source(context) != wanted) com.jamal2367.urlradio.log.AppLog.d("Widget", "source is now $wanted (the player plays)")
+                    prefs(context).edit().putString(KEY_SOURCE, wanted.name).apply()
+                }
+            }
             val cover: Bitmap? = (artworkData?.let { decodeBytes(it) })
                 ?: artworkUri?.let { loadUri(context, it) }
                 ?: if (!isLocal && station != null) loadLogo(context, station) else null
