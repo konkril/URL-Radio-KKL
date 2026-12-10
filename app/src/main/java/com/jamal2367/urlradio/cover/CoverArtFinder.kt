@@ -38,6 +38,7 @@ object CoverArtFinder {
     }
 
     fun find(artist: String, title: String): ByteArray? {
+        if (!com.jamal2367.urlradio.PlayerOptions.coversOnline) return null
         val a = cleanArtist(artist)
         val t = clean(title)
         if (t.isEmpty()) return null
@@ -60,8 +61,12 @@ object CoverArtFinder {
         .replace(Regex("\\s+"), " ")
         .trim()
 
+    /** A song title as it is shown: without the track number in front ("10 - Devil's Child" -> "Devil's Child"). */
+    fun displayTitle(s: String): String =
+        s.replace(Regex("^\\s*\\d{1,3}\\s*[-._)]\\s*"), "").replace(Regex("\\s+"), " ").trim().ifEmpty { s.trim() }
+
     // folder names like "IRON MAIDEN - DISCOGRAPHY (1980-15) [CHANNEL NEO]" -> "IRON MAIDEN"
-    private fun cleanArtist(s: String): String {
+    fun cleanArtist(s: String): String {
         var r = clean(s)
         val dash = r.indexOf(" - ")
         if (dash > 0) r = r.substring(0, dash)

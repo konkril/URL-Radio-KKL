@@ -34,6 +34,14 @@
             android:layout_weight="1"
             android:minHeight="40dp">
 
+            <!-- the whole picture, not cropped: the enlarged copy behind it only fills the widget -->
+            <ImageView
+                android:id="@+id/widget_art"
+                android:layout_width="match_parent"
+                android:layout_height="match_parent"
+                android:contentDescription="@null"
+                android:scaleType="fitCenter" />
+
             <TextView
                 android:id="@+id/widget_freq"
                 android:layout_width="match_parent"

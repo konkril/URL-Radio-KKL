@@ -78,6 +78,7 @@ fun NowPlayingScreen(
     onPrevious: () -> Unit,
     onOpenMusic: () -> Unit,
     onOpenStations: () -> Unit,
+    onOpenSettings: () -> Unit,
     contentPadding: PaddingValues,
     modifier: Modifier = Modifier,
 ) {
@@ -229,6 +230,7 @@ fun NowPlayingScreen(
                         Text(if (source == Source.Local) "Elegir música" else "Elegir emisora")
                     }
                 }
+                OutlinedButton(onClick = onOpenSettings) { Text("Ajustes") }
                 OutlinedButton(onClick = { com.jamal2367.urlradio.log.AppLog.share(context) }) { Text("Enviar registro") }
             }
         }

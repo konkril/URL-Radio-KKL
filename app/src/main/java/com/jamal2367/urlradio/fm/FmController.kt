@@ -66,6 +66,7 @@ class FmController(private val context: Context) {
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_FREQ_UPDATE), ContextCompat.RECEIVER_EXPORTED)
         // the station that was on last time: its logo may still be missing
         if (_freqKhz.value > 0) searchLogo(_freqKhz.value)
+        prefetchKnownLogos()
     }
 
     fun stop() {
@@ -107,41 +108,64 @@ class FmController(private val context: Context) {
         return FmInfo(khz, name, if (file.isFile && file.length() > 0) android.net.Uri.fromFile(file).toString() else "")
     }
 
-    /* Looks for the logo on the internet, unless there is one already or it was looked for a short while ago and not found */
+    /* Looks for the logo of the station being heard, unless there is one already or it was looked for a short while ago */
     private fun searchLogo(khz: Int) {
         searchJob?.cancel()
         if (_info.value.freqKhz == khz && _info.value.logoUri.isNotEmpty()) return
         searchJob = scope.launch {
-            delay(1500)   // somebody turning the dial passes many frequencies
-            val triedAt = prefs.getLong("tried_$khz", 0L)
-            if (System.currentTimeMillis() - triedAt < SEARCH_AGAIN_AFTER_MS) return@launch
-            val known = infoFor(khz)
-            if (known.logoUri.isNotEmpty()) return@launch
-            val result = try {
-                FmLogoFinder.find(known.name, formatMhz(khz))
-            } catch (e: Exception) {
-                com.jamal2367.urlradio.log.AppLog.e(TAG, "logo search failed", e)
-                return@launch
+            delay(400)   // somebody turning the dial passes many frequencies
+            if (fetchLogo(khz) && _freqKhz.value == khz) {
+                _info.value = infoFor(khz)
+                com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
             }
-            val found = result.found
-            if (found != null) {
-                try {
-                    val file = logoFile(khz)
-                    file.parentFile?.mkdirs()
-                    file.writeBytes(found.bytes)
-                    found.stationName?.takeIf { it.isNotBlank() }?.let { prefs.edit().putString("auto_name_$khz", it.trim()).apply() }
-                    com.jamal2367.urlradio.log.AppLog.d(TAG, "logo for ${formatMhz(khz)}: ${found.bytes.size} bytes")
-                } catch (e: Exception) {
-                    com.jamal2367.urlradio.log.AppLog.e(TAG, "could not store the logo", e)
-                    return@launch
-                }
-            } else if (result.reachable) {
-                // the internet answered and has nothing: do not ask again for a while
+        }
+    }
+
+    /* Downloads and stores the logo of a frequency; true when there is a new one. Blocking: call from IO. */
+    private fun fetchLogo(khz: Int): Boolean {
+        if (!com.jamal2367.urlradio.PlayerOptions.fmLogosOnline) return false
+        val triedAt = prefs.getLong("tried_$khz", 0L)
+        if (System.currentTimeMillis() - triedAt < SEARCH_AGAIN_AFTER_MS) return false
+        val known = infoFor(khz)
+        if (known.logoUri.isNotEmpty()) return false
+        val result = try {
+            FmLogoFinder.find(known.name, formatMhz(khz))
+        } catch (e: Exception) {
+            com.jamal2367.urlradio.log.AppLog.e(TAG, "logo search failed", e)
+            return false
+        }
+        val found = result.found
+        if (found == null) {
+            // the internet answered and has nothing: do not ask again for a while
+            if (result.reachable) {
                 prefs.edit().putLong("tried_$khz", System.currentTimeMillis()).apply()
                 com.jamal2367.urlradio.log.AppLog.d(TAG, "no logo found for ${formatMhz(khz)}")
             }
-            if (_freqKhz.value == khz) {
-                _info.value = infoFor(khz)
+            return false
+        }
+        return try {
+            val file = logoFile(khz)
+            file.parentFile?.mkdirs()
+            file.writeBytes(found.bytes)
+            found.stationName?.takeIf { it.isNotBlank() }?.let { prefs.edit().putString("auto_name_$khz", it.trim()).apply() }
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "logo for ${formatMhz(khz)}: ${found.bytes.size} bytes")
+            true
+        } catch (e: Exception) {
+            com.jamal2367.urlradio.log.AppLog.e(TAG, "could not store the logo", e)
+            false
+        }
+    }
+
+    /* The stations of the local list get their logos in the background, so that tuning one finds it ready */
+    private fun prefetchKnownLogos() {
+        scope.launch {
+            delay(10_000)
+            for (khz in FmStations.all.keys) {
+                try { fetchLogo(khz) } catch (e: Exception) { /* next one */ }
+                delay(2_000)
+            }
+            if (_freqKhz.value > 0) {
+                _info.value = infoFor(_freqKhz.value)
                 com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
             }
         }

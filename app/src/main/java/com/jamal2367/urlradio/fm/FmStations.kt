@@ -39,6 +39,9 @@ object FmStations {
         107_300 to "Suave 107",
     )
 
+    /** All known frequencies (kHz) with their names. */
+    val all: Map<Int, String> get() = santiago
+
     /** Suggested name for a frequency in kHz, or null when none is known. */
     fun nameFor(freqKhz: Int?): String? = freqKhz?.let { santiago[it] }
 }

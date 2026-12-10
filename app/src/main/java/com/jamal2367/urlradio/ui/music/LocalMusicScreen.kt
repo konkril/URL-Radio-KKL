@@ -222,15 +222,17 @@ fun LocalMusicScreen(
 
 /* Builds the item the player service plays; the prefix keeps it apart from radio stations. */
 internal fun toMediaItem(track: LocalTrack): MediaItem {
+    // the artist of the tags, or else the one guessed from the folder name; the title without its track number
+    val artist = track.artist.ifEmpty { com.jamal2367.urlradio.cover.CoverArtFinder.cleanArtist(track.guessedArtist) }
     return MediaItem.Builder()
         .setMediaId(Keys.LOCAL_MEDIA_PREFIX + track.id)
         .setUri(track.uri)
         .setRequestMetadata(MediaItem.RequestMetadata.Builder().setMediaUri(track.uri).build())
         .setMediaMetadata(
             MediaMetadata.Builder()
-                .setTitle(track.title)
-                .setArtist(track.artist)
-                .setAlbumArtist(track.guessedArtist.ifEmpty { null })
+                .setTitle(com.jamal2367.urlradio.cover.CoverArtFinder.displayTitle(track.title))
+                .setArtist(artist.ifEmpty { null })
+                .setAlbumArtist(artist.ifEmpty { null })
                 .setAlbumTitle(track.album.ifEmpty { null })
                 .setIsPlayable(true)
                 .build()

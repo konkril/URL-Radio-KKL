@@ -169,6 +169,8 @@ fun UrlRadioApp(
     var screen by rememberSaveable(stateSaver = AppScreenSaver) {
         mutableStateOf(AppScreen.NowPlaying)
     }
+    // settings opened from the player screen go back to it, not to the list of stations
+    var settingsFromPlayer by rememberSaveable { mutableStateOf(false) }
     // Held here rather than inside StationsPane: the compact and the wide layout call that
     // composable from two different places, so a savable inside it would be filed under two
     // different keys and the selection would be dropped on the way from one layout to the
@@ -195,7 +197,7 @@ fun UrlRadioApp(
     BackHandler(enabled = playerExpanded || screen != AppScreen.NowPlaying) {
         when {
             playerExpanded -> playerExpanded = false
-            screen == AppScreen.Settings -> screen = AppScreen.Stations
+            screen == AppScreen.Settings -> screen = if (settingsFromPlayer) AppScreen.NowPlaying else AppScreen.Stations
             else -> screen = AppScreen.NowPlaying
         }
     }
@@ -228,7 +230,7 @@ fun UrlRadioApp(
                 MediumFlexibleTopAppBar(
                     title = { Text(stringResource(R.string.fragment_settings_title)) },
                     navigationIcon = {
-                        IconButton(onClick = { screen = AppScreen.Stations }) {
+                        IconButton(onClick = { screen = if (settingsFromPlayer) AppScreen.NowPlaying else AppScreen.Stations }) {
                             Icon(
                                 painter = painterResource(R.drawable.ic_chevron_left_24dp),
                                 contentDescription = null,
@@ -250,6 +252,7 @@ fun UrlRadioApp(
                 onPrevious = actions.onPreviousLocal,
                 onOpenMusic = { screen = AppScreen.Music },
                 onOpenStations = { screen = AppScreen.Stations },
+                onOpenSettings = { settingsFromPlayer = true; screen = AppScreen.Settings },
                 contentPadding = padding,
                 modifier = Modifier.fillMaxSize(),
             )
@@ -305,7 +308,7 @@ fun UrlRadioApp(
                         onSelectTab = { selectedTab = it },
                         query = stationQuery,
                         onQueryChange = { stationQuery = it },
-                        onOpenSettings = { screen = AppScreen.Settings },
+                        onOpenSettings = { settingsFromPlayer = false; screen = AppScreen.Settings },
                         onOpenMusic = { screen = AppScreen.Music },
                         onDeleteRequest = { pendingDelete = it },
                     )
@@ -377,7 +380,7 @@ fun UrlRadioApp(
                         onSelectTab = { selectedTab = it },
                         query = stationQuery,
                         onQueryChange = { stationQuery = it },
-                        onOpenSettings = { screen = AppScreen.Settings },
+                        onOpenSettings = { settingsFromPlayer = false; screen = AppScreen.Settings },
                         onOpenMusic = { screen = AppScreen.Music },
                         onDeleteRequest = { pendingDelete = it },
                     )

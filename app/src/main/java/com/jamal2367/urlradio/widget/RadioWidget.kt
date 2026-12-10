@@ -223,10 +223,15 @@ class RadioWidget : AppWidgetProvider() {
                 Src.URL -> if (!s.isLocal) s.cover else null
             }
             if (cover != null) {
+                // behind: the enlarged picture, dimmed; in front: the whole picture above the buttons
                 views.setViewVisibility(R.id.widget_logo, android.view.View.VISIBLE)
                 views.setImageViewBitmap(R.id.widget_logo, cover)
+                views.setInt(R.id.widget_logo, "setImageAlpha", 110)
+                views.setViewVisibility(R.id.widget_art, android.view.View.VISIBLE)
+                views.setImageViewBitmap(R.id.widget_art, cover)
             } else {
                 views.setViewVisibility(R.id.widget_logo, android.view.View.GONE)
+                views.setViewVisibility(R.id.widget_art, android.view.View.GONE)
             }
             // FM without a logo: the big frequency
             if (src == Src.FM && cover == null) {

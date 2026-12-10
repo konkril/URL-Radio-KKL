@@ -270,8 +270,9 @@ class PlayerService : MediaLibraryService() {
             }
             val first = firstId?.takeIf { it.isNotEmpty() }?.let { id -> tracks.firstOrNull { it.id.toString() == id } }
             // a queue of a few hundred tracks is enough and keeps the session light
-            val rest = tracks.filter { it !== first }.shuffled().take(LOCAL_QUEUE_SIZE - 1)
-            val queue = (listOfNotNull(first) + rest).map { localToMediaItem(it) }
+            val others = tracks.filter { it !== first }
+            val rest = if (PlayerOptions.localShuffle) others.shuffled() else others
+            val queue = (listOfNotNull(first) + rest.take(LOCAL_QUEUE_SIZE - 1)).map { localToMediaItem(it) }
             player.repeatMode = Player.REPEAT_MODE_OFF
             player.setMediaItems(queue, 0, 0L)
             player.prepare()
@@ -313,7 +314,10 @@ class PlayerService : MediaLibraryService() {
             metadataHistory.lastOrNull().orEmpty(),
             item?.mediaId,
             md?.title?.toString().orEmpty(),
-            (md?.artist ?: md?.albumArtist)?.toString().orEmpty(),
+            listOf(
+                (md?.artist?.toString()?.takeIf { it.isNotBlank() } ?: md?.albumArtist?.toString().orEmpty()),
+                md?.albumTitle?.toString().orEmpty().takeIf { item?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true }.orEmpty()
+            ).filter { it.isNotBlank() }.joinToString(" · "),
             md?.artworkData,
             md?.artworkUri?.toString(),
         )
@@ -1124,7 +1128,7 @@ class PlayerService : MediaLibraryService() {
             updateWidgets()
             // local music: always shuffled, the list is never repeated; a station queue has neither
             if (mediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
-                if (!player.shuffleModeEnabled) player.shuffleModeEnabled = true
+                if (player.shuffleModeEnabled != PlayerOptions.localShuffle) player.shuffleModeEnabled = PlayerOptions.localShuffle
                 if (player.repeatMode != Player.REPEAT_MODE_OFF) player.repeatMode = Player.REPEAT_MODE_OFF
             } else if (mediaItem != null && player.shuffleModeEnabled) {
                 player.shuffleModeEnabled = false

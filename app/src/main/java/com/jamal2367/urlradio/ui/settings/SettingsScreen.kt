@@ -121,6 +121,37 @@ fun SettingsScreen(
             }
         }
 
+        item { CategoryHeader("Reproductor del vehículo") }
+        item {
+            val ctx = androidx.compose.ui.platform.LocalContext.current
+            var shuffle by remember { mutableStateOf(com.jamal2367.urlradio.PlayerOptions.localShuffle) }
+            var covers by remember { mutableStateOf(com.jamal2367.urlradio.PlayerOptions.coversOnline) }
+            var fmLogos by remember { mutableStateOf(com.jamal2367.urlradio.PlayerOptions.fmLogosOnline) }
+            SettingsGroup {
+                SettingsSwitchRow(
+                    title = "Música local en orden aleatorio",
+                    summary = if (shuffle) "Siempre mezclada; la lista no se repite" else "En el orden de la lista",
+                    icon = R.drawable.ic_music_note_24dp,
+                    checked = shuffle,
+                    onCheckedChange = { shuffle = it; com.jamal2367.urlradio.PlayerOptions.setLocalShuffle(ctx, it) },
+                )
+                SettingsSwitchRow(
+                    title = "Buscar carátulas en internet",
+                    summary = if (covers) "De las canciones locales y de las de la radio por internet" else "Solo las carátulas que ya traen los archivos",
+                    icon = R.drawable.ic_image_24dp,
+                    checked = covers,
+                    onCheckedChange = { covers = it; com.jamal2367.urlradio.PlayerOptions.setCoversOnline(ctx, it) },
+                )
+                SettingsSwitchRow(
+                    title = "Buscar logos de emisoras FM",
+                    summary = if (fmLogos) "Se descargan una vez y quedan guardados" else "Se muestra una tarjeta con la frecuencia",
+                    icon = R.drawable.ic_search_24dp,
+                    checked = fmLogos,
+                    onCheckedChange = { fmLogos = it; com.jamal2367.urlradio.PlayerOptions.setFmLogosOnline(ctx, it) },
+                )
+            }
+        }
+
         item { CategoryHeader(stringResource(R.string.pref_general_title)) }
         item {
             SettingsGroup {

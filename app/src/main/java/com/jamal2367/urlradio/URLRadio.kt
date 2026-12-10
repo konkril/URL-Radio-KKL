@@ -34,6 +34,7 @@ class URLRadio : Application() {
         initPreferences()
         com.jamal2367.urlradio.log.AppLog.init(this)
         // listens to the vendor FM tuner for the whole life of the process, so the widget stays current
+        PlayerOptions.init(this)
         com.jamal2367.urlradio.fm.FmController.get(this).start()
         // The light/dark decision is no longer pushed into AppCompatDelegate here. The
         // Compose theme reads the preference itself, so it also follows a change made in

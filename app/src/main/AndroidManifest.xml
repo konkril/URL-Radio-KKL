@@ -62,10 +62,17 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
 
-            <!-- react to be recognized as a music player -->
+            <!-- react to be recognized as a music player: the "music" button of a launcher asks for
+                 MAIN + APP_MUSIC, older ones for MUSIC_PLAYER; with these the system offers this app
+                 for them and "always" makes it the default music player -->
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
             <intent-filter>
                 <action android:name="android.intent.action.MUSIC_PLAYER" />
-                <category android:name="android.intent.category.CATEGORY_APP_MUSIC" />
+                <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
 
             <!-- react to voice searches, like "Play Security Now" -->
