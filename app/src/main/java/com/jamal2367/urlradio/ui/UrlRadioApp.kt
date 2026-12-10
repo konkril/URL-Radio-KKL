@@ -647,17 +647,7 @@ private fun StationsTopBar(
             Spacer(modifier = Modifier.weight(1f))
         }
 
-        RoundBarButton(
-            icon = R.drawable.ic_music_note_24dp,
-            contentDescription = "M\u00fasica local",
-            onClick = onOpenMusic,
-        )
-
-        RoundBarButton(
-            icon = R.drawable.ic_settings_24dp,
-            contentDescription = stringResource(R.string.fragment_settings_title),
-            onClick = onOpenSettings,
-        )
+        // settings and local music are reached from the player screen now
     }
 }
 

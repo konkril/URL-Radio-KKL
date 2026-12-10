@@ -197,17 +197,17 @@ fun NowPlayingScreen(
                 // the station is changed on the real radio; this only shows it
                 FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
             } else {
-                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                     val tint = MaterialTheme.colorScheme.onSecondaryContainer
-                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
+                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 100.dp, {
                         if (loadedMatches) onPrevious() else startSource(source)
                     }) { GlyphIcon(Glyph.Prev, tint) }
-                    RoundTransport(MaterialTheme.colorScheme.primary, 104.dp, {
+                    RoundTransport(MaterialTheme.colorScheme.primary, 124.dp, {
                         if (loadedMatches) onTogglePlay() else startSource(source)
                     }) {
                         GlyphIcon(if (loadedMatches && (playback.isPlaying || playback.isBuffering)) Glyph.Pause else Glyph.Play, MaterialTheme.colorScheme.onPrimary)
                     }
-                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
+                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 100.dp, {
                         if (loadedMatches) onNext() else startSource(source)
                     }) { GlyphIcon(Glyph.Next, tint) }
                 }
@@ -218,9 +218,9 @@ fun NowPlayingScreen(
             Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                 Source.entries.forEach { s ->
                     val selected = s == source
-                    val m = Modifier.weight(1f).height(60.dp)
-                    if (selected) Button(onClick = { choose(s) }, modifier = m) { Text(s.label, fontSize = 18.sp) }
-                    else FilledTonalButton(onClick = { choose(s) }, modifier = m) { Text(s.label, fontSize = 18.sp) }
+                    val m = Modifier.weight(1f).height(72.dp)
+                    if (selected) Button(onClick = { choose(s) }, modifier = m) { Text(s.label, fontSize = 20.sp) }
+                    else FilledTonalButton(onClick = { choose(s) }, modifier = m) { Text(s.label, fontSize = 20.sp) }
                 }
             }
             Spacer(Modifier.height(10.dp))
@@ -253,7 +253,7 @@ private enum class Glyph { Prev, Play, Pause, Next }
 
 @Composable
 private fun GlyphIcon(kind: Glyph, color: Color) {
-    Canvas(Modifier.size(40.dp)) {
+    Canvas(Modifier.size(48.dp)) {
         val w = size.width
         val h = size.height
         when (kind) {

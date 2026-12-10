@@ -156,12 +156,13 @@ fun FindStationDialog(
     onAdd: (List<Station>) -> Unit,
     onDismiss: () -> Unit,
 ) {
+    val keyboard = androidx.compose.ui.platform.LocalSoftwareKeyboardController.current
     StationPickerDialog(
         title = stringResource(R.string.dialog_find_station_title),
         stations = state.results,
         selectedUuids = state.selectedUuids,
         previewUuid = state.previewUuid,
-        onToggleSelection = onToggleSelection,
+        onToggleSelection = { keyboard?.hide(); onToggleSelection(it) },
         onTogglePreview = onTogglePreview,
         onSelectAll = onSelectAll,
         onClearSelection = onClearSelection,
@@ -178,7 +179,7 @@ fun FindStationDialog(
                 // both a live and a submit path; live input alone skips short queries.
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
                 keyboardActions = KeyboardActions(
-                    onSearch = { onQuerySubmitted(state.query) }
+                    onSearch = { onQuerySubmitted(state.query); keyboard?.hide() }
                 ),
                 modifier = Modifier.fillMaxWidth(),
             )
@@ -460,39 +461,17 @@ private fun StationPickerDialog(
                     textAlign = TextAlign.Center,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(bottom = 12.dp),
+                        .padding(bottom = 8.dp),
                 )
 
-                Column(
-                    modifier = Modifier
-                        .weight(weight = 1f, fill = false)
-                        .verticalScroll(rememberScrollState())
-                        .padding(bottom = 12.dp),
-                ) {
-                    header()
-
-                    if (stations.isNotEmpty()) {
-                        SelectionToolbar(
-                            selectedCount = selectedStations.size,
-                            allSelected = allSelected,
-                            onSelectAll = onSelectAll,
-                            onClearSelection = onClearSelection,
-                        )
-
-                        StationPickerList(
-                            stations = stations,
-                            selectedUuids = selectedUuids,
-                            previewUuid = previewUuid,
-                            onToggleSelection = onToggleSelection,
-                            onTogglePreview = onTogglePreview,
-                        )
-                    }
-                }
-
+                // Cancel / Add sit under the title, not at the bottom: the on-screen keyboard
+                // of the head unit covered them there and nothing could be added
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    modifier = Modifier.fillMaxWidth(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
                 ) {
                     if (stations.isNotEmpty()) {
                         Text(
@@ -521,6 +500,32 @@ private fun StationPickerDialog(
                             } else {
                                 stringResource(R.string.dialog_find_station_button_add)
                             }
+                        )
+                    }
+                }
+
+                Column(
+                    modifier = Modifier
+                        .weight(weight = 1f, fill = false)
+                        .verticalScroll(rememberScrollState())
+                        .padding(bottom = 12.dp),
+                ) {
+                    header()
+
+                    if (stations.isNotEmpty()) {
+                        SelectionToolbar(
+                            selectedCount = selectedStations.size,
+                            allSelected = allSelected,
+                            onSelectAll = onSelectAll,
+                            onClearSelection = onClearSelection,
+                        )
+
+                        StationPickerList(
+                            stations = stations,
+                            selectedUuids = selectedUuids,
+                            previewUuid = previewUuid,
+                            onToggleSelection = onToggleSelection,
+                            onTogglePreview = onTogglePreview,
                         )
                     }
                 }

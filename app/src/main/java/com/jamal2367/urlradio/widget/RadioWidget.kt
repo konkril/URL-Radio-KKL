@@ -226,7 +226,7 @@ class RadioWidget : AppWidgetProvider() {
                 // behind: the enlarged picture, dimmed; in front: the whole picture above the buttons
                 views.setViewVisibility(R.id.widget_logo, android.view.View.VISIBLE)
                 views.setImageViewBitmap(R.id.widget_logo, cover)
-                views.setInt(R.id.widget_logo, "setImageAlpha", 110)
+                views.setInt(R.id.widget_logo, "setImageAlpha", 153)
                 views.setViewVisibility(R.id.widget_art, android.view.View.VISIBLE)
                 views.setImageViewBitmap(R.id.widget_art, cover)
             } else {
