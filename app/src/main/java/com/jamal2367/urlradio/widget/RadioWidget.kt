@@ -57,28 +57,6 @@ class RadioWidget : AppWidgetProvider() {
         appWidgetManager.updateAppWidget(appWidgetId, buildViews(context, state ?: loadSavedState(context)))
     }
 
-    /* Taps on the FM buttons arrive here */
-    override fun onReceive(context: Context, intent: Intent) {
-        val fm = FmController.get(context)
-        when (intent.action) {
-            ACTION_FM_PREV -> fm.scan(false)
-            ACTION_FM_NEXT -> fm.scan(true)
-            ACTION_FM_MINUS -> fm.step(false)
-            ACTION_FM_PLUS -> fm.step(true)
-            ACTION_FM_SAVE -> {
-                val current = fm.freqKhz.value
-                val saved = fm.favorites.value.firstOrNull { it.freqKhz == current }
-                if (saved != null) fm.remove(saved) else fm.saveCurrent("")
-            }
-            ACTION_FM_TUNE -> {
-                val khz = intent.getIntExtra(EXTRA_FREQ_KHZ, 0)
-                if (khz > 0) fm.tune(khz)
-            }
-            else -> super.onReceive(context, intent)
-        }
-    }
-
-
     enum class Src { LOCAL, URL, FM }
 
     /* What the service last told the widget */
@@ -101,13 +79,6 @@ class RadioWidget : AppWidgetProvider() {
         private const val KEY_SOURCE = "source"
         private const val KEY_LAST_LOCAL = "last_local_id"
 
-        private const val ACTION_FM_PREV = "com.jamal2367.urlradio.widget.FM_PREV"
-        private const val ACTION_FM_NEXT = "com.jamal2367.urlradio.widget.FM_NEXT"
-        private const val ACTION_FM_MINUS = "com.jamal2367.urlradio.widget.FM_MINUS"
-        private const val ACTION_FM_PLUS = "com.jamal2367.urlradio.widget.FM_PLUS"
-        private const val ACTION_FM_SAVE = "com.jamal2367.urlradio.widget.FM_SAVE"
-        private const val ACTION_FM_TUNE = "com.jamal2367.urlradio.widget.FM_TUNE"
-        private const val EXTRA_FREQ_KHZ = "freq_khz"
 
         private const val REQUEST_OPEN = 5001
         private const val REQUEST_PLAY = 5002
@@ -116,12 +87,7 @@ class RadioWidget : AppWidgetProvider() {
         private const val REQUEST_SRC_LOCAL = 5005
         private const val REQUEST_SRC_URL = 5006
         private const val REQUEST_SRC_FM = 5007
-        private const val REQUEST_FM_MINUS = 5008
-        private const val REQUEST_FM_PLUS = 5009
-        private const val REQUEST_FM_SAVE = 5010
-        private const val REQUEST_FM_FAV = 5020          // + index
         private const val IMAGE_SIZE_PX = 700
-        private const val MAX_FAVORITES = 5
 
         @Volatile
         private var state: WidgetState? = null
@@ -213,8 +179,8 @@ class RadioWidget : AppWidgetProvider() {
             val views = RemoteViews(context.packageName, R.layout.widget_player)
             val src = source(context)
             val fm = FmController.get(context)
-            val freq = fm.freqKhz.value
-            val favorites = fm.favorites.value
+            val fmInfo = fm.info.value
+            val freq = fmInfo.freqKhz
 
             // tap on the cover / text opens the app
             val openApp = PendingIntent.getActivity(
@@ -233,7 +199,7 @@ class RadioWidget : AppWidgetProvider() {
             when (src) {
                 Src.FM -> {
                     title = if (freq > 0) "FM ${FmController.formatMhz(freq)} MHz" else "Radio FM"
-                    subtitle = favorites.firstOrNull { it.freqKhz == freq }?.name?.takeIf { it != FmController.formatMhz(freq) } ?: "Radio del vehículo"
+                    subtitle = fmInfo.name.ifEmpty { "Radio del vehículo" }
                 }
                 Src.LOCAL -> {
                     title = if (s.isLocal) s.localTitle.ifEmpty { "Música local" } else "Música local"
@@ -251,7 +217,8 @@ class RadioWidget : AppWidgetProvider() {
 
             // the cover is the background of the whole widget; without one the dark base shows
             val cover: Bitmap? = when (src) {
-                Src.FM -> fm.logoFor(freq).takeIf { it.isNotEmpty() }?.let { loadUri(context, it) }
+                Src.FM -> fmInfo.logoUri.takeIf { it.isNotEmpty() }?.let { loadUri(context, it) }
+                    ?: com.jamal2367.urlradio.fm.FmLogoFinder.card(fmInfo.name, if (freq > 0) FmController.formatMhz(freq) else "", 500)
                 Src.LOCAL -> if (s.isLocal) s.cover else null
                 Src.URL -> if (!s.isLocal) s.cover else null
             }
@@ -272,10 +239,13 @@ class RadioWidget : AppWidgetProvider() {
             // ---- transport ----
             val active = s.isPlaying && src != Src.FM
             if (src == Src.FM) {
+                // the station is changed on the real radio: nothing to press here
+                views.setViewVisibility(R.id.widget_prev, android.view.View.GONE)
                 views.setViewVisibility(R.id.widget_play, android.view.View.GONE)
-                views.setOnClickPendingIntent(R.id.widget_prev, fmBroadcast(context, ACTION_FM_PREV, REQUEST_PREV))
-                views.setOnClickPendingIntent(R.id.widget_next, fmBroadcast(context, ACTION_FM_NEXT, REQUEST_NEXT))
+                views.setViewVisibility(R.id.widget_next, android.view.View.GONE)
             } else {
+                views.setViewVisibility(R.id.widget_prev, android.view.View.VISIBLE)
+                views.setViewVisibility(R.id.widget_next, android.view.View.VISIBLE)
                 views.setViewVisibility(R.id.widget_play, android.view.View.VISIBLE)
                 views.setImageViewResource(R.id.widget_play, if (active) R.drawable.ic_widget_pause_24dp else R.drawable.ic_widget_play_24dp)
                 views.setOnClickPendingIntent(R.id.widget_play, serviceIntent(context, Keys.ACTION_TOGGLE_PLAYBACK, REQUEST_PLAY, !active))
@@ -283,31 +253,9 @@ class RadioWidget : AppWidgetProvider() {
                 views.setOnClickPendingIntent(R.id.widget_next, serviceIntent(context, Keys.ACTION_NEXT, REQUEST_NEXT, !active))
             }
 
-            // ---- FM extras ----
-            val fmVisibility = if (src == Src.FM) android.view.View.VISIBLE else android.view.View.GONE
-            views.setViewVisibility(R.id.widget_fm_row, fmVisibility)
-            views.setViewVisibility(R.id.widget_fav_row, if (src == Src.FM && favorites.isNotEmpty()) android.view.View.VISIBLE else android.view.View.GONE)
-            if (src == Src.FM) {
-                views.setOnClickPendingIntent(R.id.widget_fm_minus, fmBroadcast(context, ACTION_FM_MINUS, REQUEST_FM_MINUS))
-                views.setOnClickPendingIntent(R.id.widget_fm_plus, fmBroadcast(context, ACTION_FM_PLUS, REQUEST_FM_PLUS))
-                views.setTextViewText(R.id.widget_fm_save, if (favorites.any { it.freqKhz == freq }) "Quitar" else "Guardar")
-                views.setOnClickPendingIntent(R.id.widget_fm_save, fmBroadcast(context, ACTION_FM_SAVE, REQUEST_FM_SAVE))
-                val favIds = intArrayOf(R.id.widget_fav1, R.id.widget_fav2, R.id.widget_fav3, R.id.widget_fav4, R.id.widget_fav5)
-                for (i in 0 until MAX_FAVORITES) {
-                    val fav = favorites.getOrNull(i)
-                    if (fav == null) {
-                        views.setViewVisibility(favIds[i], android.view.View.INVISIBLE)
-                        continue
-                    }
-                    views.setViewVisibility(favIds[i], android.view.View.VISIBLE)
-                    views.setTextViewText(favIds[i], FmController.formatMhz(fav.freqKhz))
-                    markSelected(context, views, favIds[i], fav.freqKhz == freq)
-                    views.setOnClickPendingIntent(
-                        favIds[i],
-                        fmBroadcast(context, ACTION_FM_TUNE, REQUEST_FM_FAV + i) { putExtra(EXTRA_FREQ_KHZ, fav.freqKhz) }
-                    )
-                }
-            }
+            // the FM rows of earlier versions are gone
+            views.setViewVisibility(R.id.widget_fm_row, android.view.View.GONE)
+            views.setViewVisibility(R.id.widget_fav_row, android.view.View.GONE)
 
             // ---- source selector ----
             markSelected(context, views, R.id.widget_src_local, src == Src.LOCAL)
@@ -341,13 +289,6 @@ class RadioWidget : AppWidgetProvider() {
                 PendingIntent.getService(context, requestCode, intent, flags)
             }
         }
-
-        private fun fmBroadcast(context: Context, action: String, requestCode: Int, extras: (Intent.() -> Unit)? = null): PendingIntent {
-            val intent = Intent(context, RadioWidget::class.java).setAction(action)
-            extras?.invoke(intent)
-            return PendingIntent.getBroadcast(context, requestCode, intent, PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-        }
-
 
         /* ---- images, scaled down: a widget update must stay small ---- */
 

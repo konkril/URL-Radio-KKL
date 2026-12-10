@@ -96,6 +96,9 @@ import com.jamal2367.urlradio.cover.CoverArtFinder
 /*
  * PlayerService class
  */
+// tracks loaded at once for local music (the rest of the library comes with the next shuffle)
+private const val LOCAL_QUEUE_SIZE = 300
+
 @UnstableApi
 class PlayerService : MediaLibraryService() {
 
@@ -244,25 +247,33 @@ class PlayerService : MediaLibraryService() {
         player.play()
     }
 
-    /* Widget source "Local": the music queue again, from the track played last */
+    /* Source "Local": the track played last, then the rest of the music in random order */
     private fun selectLocalSource() {
         val item = player.currentMediaItem
         if (item != null && item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
             if (!player.playWhenReady) player.play()
             return
         }
+        loadLocalShuffled(RadioWidget.lastLocalId(this))
+    }
+
+    /*
+     * Loads a queue of the device's music: [firstId] first (when it still exists), the others shuffled.
+     * Local music always plays shuffled and the list is not repeated; when it ends, a new shuffled one is loaded.
+     */
+    private fun loadLocalShuffled(firstId: String?) {
         serviceScope.launch {
             val tracks = withContext(Dispatchers.IO) { queryTracks(this@PlayerService) }
             if (tracks.isEmpty()) {
-                com.jamal2367.urlradio.log.AppLog.d("Widget", "local source: no music found")
+                com.jamal2367.urlradio.log.AppLog.d("Player", "local source: no music found")
                 return@launch
             }
-            val last = RadioWidget.lastLocalId(this@PlayerService)
-            val index = tracks.indexOfFirst { it.id.toString() == last }.coerceAtLeast(0)
-            // a window of the list around the start: a very long queue is not needed and slows the session down
-            val from = (index - 20).coerceAtLeast(0)
-            val window = tracks.subList(from, minOf(tracks.size, from + 200))
-            player.setMediaItems(window.map { localToMediaItem(it) }, index - from, 0L)
+            val first = firstId?.takeIf { it.isNotEmpty() }?.let { id -> tracks.firstOrNull { it.id.toString() == id } }
+            // a queue of a few hundred tracks is enough and keeps the session light
+            val rest = tracks.filter { it !== first }.shuffled().take(LOCAL_QUEUE_SIZE - 1)
+            val queue = (listOfNotNull(first) + rest).map { localToMediaItem(it) }
+            player.repeatMode = Player.REPEAT_MODE_OFF
+            player.setMediaItems(queue, 0, 0L)
             player.prepare()
             player.play()
         }
@@ -1101,12 +1112,23 @@ class PlayerService : MediaLibraryService() {
             if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
                 stopRecording()
             }
+            // the music ran out: start over with a new random order
+            if (playbackState == Player.STATE_ENDED && player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
+                loadLocalShuffled(null)
+            }
         }
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
             super.onMediaItemTransition(mediaItem, reason)
             // the widget shows the new track or station right away
             updateWidgets()
+            // local music: always shuffled, the list is never repeated; a station queue has neither
+            if (mediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
+                if (!player.shuffleModeEnabled) player.shuffleModeEnabled = true
+                if (player.repeatMode != Player.REPEAT_MODE_OFF) player.repeatMode = Player.REPEAT_MODE_OFF
+            } else if (mediaItem != null && player.shuffleModeEnabled) {
+                player.shuffleModeEnabled = false
+            }
             // an in-place update of the same item (online cover) is not a new station
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId == baseItem?.mediaId) return
             // a recording belongs to one station

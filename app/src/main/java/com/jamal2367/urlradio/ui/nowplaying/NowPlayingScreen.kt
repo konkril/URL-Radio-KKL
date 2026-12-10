@@ -52,6 +52,7 @@ import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.painterResource
@@ -82,28 +83,36 @@ fun NowPlayingScreen(
 ) {
     val context = LocalContext.current
     val fm = remember { FmController.get(context) }
-    val scope = androidx.compose.runtime.rememberCoroutineScope()
-    // the logo of the saved station that is tuned right now
-    val pickLogo = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        if (uri != null) {
-            val khz = fm.freqKhz.value
-            scope.launch(kotlinx.coroutines.Dispatchers.IO) { fm.importLogo(khz, uri) }
-        }
-    }
-    var showManual by remember { mutableStateOf(false) }
-    val freq by fm.freqKhz.collectAsState()
-    val favorites by fm.favorites.collectAsState()
+    val fmInfo by fm.info.collectAsState()
+    val freq = fmInfo.freqKhz
 
     val playingSource = when {
         playback.stationUuid.startsWith(Keys.LOCAL_MEDIA_PREFIX) -> Source.Local
         playback.stationUuid.isNotEmpty() -> Source.Url
-        else -> Source.Local
+        // nothing loaded yet: the source that was used last
+        else -> when (com.jamal2367.urlradio.widget.RadioWidget.source(context)) {
+            com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL -> Source.Local
+            com.jamal2367.urlradio.widget.RadioWidget.Src.FM -> Source.Fm
+            else -> Source.Url
+        }
     }
     // the user's choice wins until something else starts playing
     var chosen by rememberSaveable { mutableStateOf<String?>(null) }
     val source = chosen?.let { runCatching { Source.valueOf(it) }.getOrNull() } ?: playingSource
+
+    // what is loaded in the player matches the chosen source?
+    val loadedIsLocal = playback.stationUuid.startsWith(Keys.LOCAL_MEDIA_PREFIX)
+    val loadedIsUrl = playback.stationUuid.isNotEmpty() && !loadedIsLocal
+    val loadedMatches = (source == Source.Local && loadedIsLocal) || (source == Source.Url && loadedIsUrl)
+
+    /* The service loads the source: the last local track (shuffled) or the last station */
+    fun startSource(s: Source) {
+        val action = if (s == Source.Local) Keys.ACTION_SOURCE_LOCAL else Keys.ACTION_SOURCE_URL
+        androidx.core.content.ContextCompat.startForegroundService(
+            context,
+            android.content.Intent(context, com.jamal2367.urlradio.PlayerService::class.java).setAction(action)
+        )
+    }
 
     fun choose(s: Source) {
         chosen = s.name
@@ -116,18 +125,6 @@ fun NowPlayingScreen(
             if (playback.isPlaying) onTogglePlay()
             fm.openTuner()
         }
-    }
-
-    if (showManual) {
-        ManualFmDialog(
-            onDismiss = { showManual = false },
-            onConfirm = { khz, name ->
-                showManual = false
-                // the tuner opened when FM was chosen; the exact frequency is set and kept right away
-                fm.tune(khz)
-                fm.saveCurrent(name)
-            },
-        )
     }
 
     Row(
@@ -147,16 +144,16 @@ fun NowPlayingScreen(
                 .background(MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
-            val fmLogo = if (source == Source.Fm) favorites.firstOrNull { it.freqKhz == freq }?.logo.orEmpty() else ""
-            if (source == Source.Fm && fmLogo.isNotEmpty()) {
-                AsyncImage(model = fmLogo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
-            } else if (source == Source.Fm) {
-                Text(
-                    text = if (freq > 0) FmController.formatMhz(freq) else "FM",
-                    fontSize = 72.sp,
-                    fontWeight = FontWeight.Bold,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+            if (source == Source.Fm) {
+                if (fmInfo.logoUri.isNotEmpty()) {
+                    AsyncImage(model = fmInfo.logoUri, contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                } else {
+                    // no logo found: a card with the name and the frequency
+                    val card = remember(fmInfo.name, freq) {
+                        com.jamal2367.urlradio.fm.FmLogoFinder.card(fmInfo.name, if (freq > 0) FmController.formatMhz(freq) else "", 700).asImageBitmap()
+                    }
+                    androidx.compose.foundation.Image(bitmap = card, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
+                }
             } else {
                 val model: Any? = playback.artworkData ?: playback.artworkUri
                 val placeholder = painterResource(R.drawable.ic_default_station_image_72dp)
@@ -180,7 +177,7 @@ fun NowPlayingScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             val (title, subtitle) = when (source) {
-                Source.Fm -> (if (freq > 0) "FM ${FmController.formatMhz(freq)} MHz" else "Radio FM") to "Radio del vehículo"
+                Source.Fm -> (if (freq > 0) "FM ${FmController.formatMhz(freq)} MHz" else "Radio FM") to fmInfo.name.ifEmpty { "Radio del vehículo" }
                 Source.Local -> playback.mediaTitle.ifEmpty { "Nada en reproducción" } to playback.mediaArtist
                 Source.Url -> {
                     val song = playback.currentMetadata
@@ -195,53 +192,23 @@ fun NowPlayingScreen(
             }
 
             Spacer(Modifier.height(20.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
-                val tint = MaterialTheme.colorScheme.onSecondaryContainer
-                RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
-                    if (source == Source.Fm) fm.scan(false) else onPrevious()
-                }) { GlyphIcon(Glyph.Prev, tint) }
-                if (source != Source.Fm) {
-                    RoundTransport(MaterialTheme.colorScheme.primary, 104.dp, onTogglePlay) {
-                        GlyphIcon(if (playback.isPlaying || playback.isBuffering) Glyph.Pause else Glyph.Play, MaterialTheme.colorScheme.onPrimary)
-                    }
-                }
-                RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
-                    if (source == Source.Fm) fm.scan(true) else onNext()
-                }) { GlyphIcon(Glyph.Next, tint) }
-            }
-
             if (source == Source.Fm) {
-                Spacer(Modifier.height(16.dp))
-                Row(
-                    modifier = Modifier.horizontalScroll(rememberScrollState()),
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    FilledTonalButton(onClick = { showManual = true }) { Text("Escribir frecuencia") }
-                    OutlinedButton(onClick = { fm.step(false) }) { Text("− 0.1") }
-                    OutlinedButton(onClick = { fm.step(true) }) { Text("+ 0.1") }
-                    val saved = favorites.firstOrNull { it.freqKhz == freq }
-                    if (saved == null) FilledTonalButton(onClick = { fm.saveCurrent("") }, enabled = freq > 0) { Text("Guardar emisora") }
-                    else {
-                        OutlinedButton(onClick = { fm.remove(saved) }) { Text("Quitar de guardadas") }
-                        OutlinedButton(onClick = {
-                            pickLogo.launch(androidx.activity.result.PickVisualMediaRequest(androidx.activity.result.contract.ActivityResultContracts.PickVisualMedia.ImageOnly))
-                        }) { Text(if (saved.logo.isEmpty()) "Poner logo" else "Cambiar logo") }
+                // the station is changed on the real radio; this only shows it
+                FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
+            } else {
+                Row(horizontalArrangement = Arrangement.spacedBy(20.dp), verticalAlignment = Alignment.CenterVertically) {
+                    val tint = MaterialTheme.colorScheme.onSecondaryContainer
+                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
+                        if (loadedMatches) onPrevious() else startSource(source)
+                    }) { GlyphIcon(Glyph.Prev, tint) }
+                    RoundTransport(MaterialTheme.colorScheme.primary, 104.dp, {
+                        if (loadedMatches) onTogglePlay() else startSource(source)
+                    }) {
+                        GlyphIcon(if (loadedMatches && (playback.isPlaying || playback.isBuffering)) Glyph.Pause else Glyph.Play, MaterialTheme.colorScheme.onPrimary)
                     }
-                }
-                if (favorites.isNotEmpty()) {
-                    Spacer(Modifier.height(12.dp))
-                    Row(
-                        modifier = Modifier.horizontalScroll(rememberScrollState()),
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        favorites.forEach { fav ->
-                            val selected = fav.freqKhz == freq
-                            val label = if (fav.name == FmController.formatMhz(fav.freqKhz)) fav.name else "${fav.name}  ${FmController.formatMhz(fav.freqKhz)}"
-                            if (selected) Button(onClick = { fm.tune(fav.freqKhz) }) { Text(label) }
-                            else FilledTonalButton(onClick = { fm.tune(fav.freqKhz) }) { Text(label) }
-                        }
-                    }
+                    RoundTransport(MaterialTheme.colorScheme.secondaryContainer, 84.dp, {
+                        if (loadedMatches) onNext() else startSource(source)
+                    }) { GlyphIcon(Glyph.Next, tint) }
                 }
             }
 
@@ -303,51 +270,4 @@ private fun GlyphIcon(kind: Glyph, color: Color) {
             }
         }
     }
-}
-
-
-/* Types the frequency (e.g. 96.3): it is tuned and saved right away; the name is suggested from the list of Santiago */
-@Composable
-private fun ManualFmDialog(onDismiss: () -> Unit, onConfirm: (Int, String) -> Unit) {
-    var text by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var nameEdited by remember { mutableStateOf(false) }
-    val khz = parseMhz(text)
-    androidx.compose.material3.AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Emisora FM") },
-        text = {
-            Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                androidx.compose.material3.OutlinedTextField(
-                    value = text,
-                    onValueChange = {
-                        text = it.filter { c -> c.isDigit() || c == '.' || c == ',' }.take(6)
-                        if (!nameEdited) name = FmController.suggestedName(parseMhz(text)).orEmpty()
-                    },
-                    label = { Text("Frecuencia en MHz, por ejemplo 96.3") },
-                    singleLine = true,
-                    keyboardOptions = androidx.compose.foundation.text.KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Decimal),
-                )
-                androidx.compose.material3.OutlinedTextField(
-                    value = name,
-                    onValueChange = { name = it; nameEdited = true },
-                    label = { Text("Nombre (opcional)") },
-                    singleLine = true,
-                )
-            }
-        },
-        confirmButton = {
-            androidx.compose.material3.TextButton(enabled = khz != null, onClick = { khz?.let { onConfirm(it, name.trim()) } }) {
-                Text("Sintonizar y guardar")
-            }
-        },
-        dismissButton = { androidx.compose.material3.TextButton(onClick = onDismiss) { Text("Cancelar") } },
-    )
-}
-
-/* "96.3" or "96,3" -> 96300 kHz; null when it is not inside the FM band */
-private fun parseMhz(s: String): Int? {
-    val v = s.replace(',', '.').toDoubleOrNull() ?: return null
-    val khz = (Math.round(v * 10) * 100).toInt()
-    return khz.takeIf { it in 87_500..108_000 }
 }
