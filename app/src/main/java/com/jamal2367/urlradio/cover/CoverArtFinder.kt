@@ -9,7 +9,22 @@
 
 package com.jamal2367.urlradio.cover
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Shader
+import android.text.Layout
+import android.text.StaticLayout
+import android.text.TextPaint
+import android.text.TextUtils
 import android.util.LruCache
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.IOException
+import java.security.MessageDigest
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONObject
@@ -37,20 +52,100 @@ object CoverArtFinder {
         else "" to cleaned
     }
 
-    fun find(artist: String, title: String): ByteArray? {
-        if (!com.jamal2367.urlradio.PlayerOptions.coversOnline) return null
+    /** The result of a search: the picture, or nothing; "failed" means the connection failed, so it is worth trying again. */
+    class Lookup(val bytes: ByteArray?, val failed: Boolean)
+
+    private var dir: File? = null
+
+    /** Folder where found covers are kept, so they stay available without a connection. */
+    fun init(context: Context) {
+        if (dir == null) dir = File(context.applicationContext.filesDir, "covers").also { it.mkdirs() }
+    }
+
+    fun find(artist: String, title: String): ByteArray? = lookup(artist, title).bytes
+
+    fun lookup(artist: String, title: String): Lookup {
+        if (!com.jamal2367.urlradio.PlayerOptions.coversOnline) return Lookup(null, false)
         val a = cleanArtist(artist)
         val t = clean(title)
-        if (t.isEmpty()) return null
+        if (t.isEmpty()) return Lookup(null, false)
         val key = "$a|$t".lowercase()
-        cache.get(key)?.let { return it.takeIf { b -> b.isNotEmpty() } }
-        val url = runCatching { itunes(a, t) }.getOrNull()
-            ?: runCatching { deezer(a, t) }.getOrNull()
+        cache.get(key)?.let { return Lookup(it.takeIf { b -> b.isNotEmpty() }, false) }
+        readDisk(key)?.let { cache.put(key, it); return Lookup(it, false) }
+        var failed = false
+        fun <T> attempt(block: () -> T?): T? = try { block() } catch (e: Exception) { failed = true; null }
+        val url = attempt { itunes(a, t) }
+            ?: attempt { deezer(a, t) }
             // the artist came from a folder name and may be wrong: try the song alone
-            ?: if (a.isNotEmpty()) runCatching { itunes("", t) }.getOrNull() else null
-        val bytes = url?.let { runCatching { download(it) }.getOrNull() }
-        cache.put(key, bytes ?: ByteArray(0))
-        return bytes
+            ?: if (a.isNotEmpty()) attempt { itunes("", t) } else null
+        val bytes = url?.let { attempt { download(it) } }
+        if (bytes != null) {
+            cache.put(key, bytes)
+            writeDisk(key, bytes)
+            return Lookup(bytes, false)
+        }
+        // a failed connection is not remembered as "no cover": the next try may work
+        if (failed) return Lookup(null, true)
+        cache.put(key, ByteArray(0))
+        return Lookup(null, false)
+    }
+
+    private fun diskFile(key: String): File? {
+        val d = dir ?: return null
+        val h = MessageDigest.getInstance("SHA-1").digest(key.toByteArray()).joinToString("") { "%02x".format(it) }.take(24)
+        return File(d, "$h.img")
+    }
+
+    private fun readDisk(key: String): ByteArray? = try {
+        diskFile(key)?.takeIf { it.exists() && it.length() in 2_000..900_000 }?.readBytes()
+    } catch (_: Exception) { null }
+
+    private fun writeDisk(key: String, bytes: ByteArray) {
+        try {
+            diskFile(key)?.writeBytes(bytes)
+            // keeps the folder from growing without limit: the oldest files go first
+            val files = dir?.listFiles() ?: return
+            if (files.size > 500) files.sortedBy { it.lastModified() }.take(100).forEach { it.delete() }
+        } catch (_: Exception) {
+        }
+    }
+
+    /** A card with the song and the artist, for when no picture exists: the image is there as long as the name is. */
+    fun card(artist: String, title: String, size: Int = 500): ByteArray {
+        val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val c = Canvas(bmp)
+        val seed = (artist + title).lowercase().hashCode()
+        val hue = ((seed.toLong() and 0x7fffffff) % 360).toFloat()
+        val top = Color.HSVToColor(floatArrayOf(hue, 0.55f, 0.55f))
+        val bottom = Color.HSVToColor(floatArrayOf((hue + 40f) % 360f, 0.7f, 0.22f))
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG)
+        paint.shader = LinearGradient(0f, 0f, size.toFloat(), size.toFloat(), top, bottom, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, size.toFloat(), size.toFloat(), paint)
+        paint.shader = null
+        // big music note
+        paint.color = Color.argb(70, 255, 255, 255)
+        paint.textSize = size * 0.62f
+        paint.textAlign = Paint.Align.CENTER
+        c.drawText("\u266A", size / 2f, size * 0.60f, paint)
+        // title and artist
+        val pad = size * 0.08f
+        val width = (size - 2 * pad).toInt()
+        val tp = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE; textSize = size * 0.08f; isFakeBoldText = true }
+        val ap = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.argb(220, 255, 255, 255); textSize = size * 0.058f }
+        val tl = StaticLayout.Builder.obtain(displayTitle(title), 0, displayTitle(title).length, tp, width)
+            .setMaxLines(3).setEllipsize(TextUtils.TruncateAt.END).setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val artistText = cleanArtist(artist)
+        val al = StaticLayout.Builder.obtain(artistText, 0, artistText.length, ap, width)
+            .setMaxLines(2).setEllipsize(TextUtils.TruncateAt.END).setAlignment(Layout.Alignment.ALIGN_CENTER).build()
+        val total = tl.height + (if (artistText.isNotEmpty()) al.height + size * 0.03f else 0f)
+        var y = size - pad - total
+        c.save(); c.translate(pad, y); tl.draw(c); c.restore()
+        y += tl.height + size * 0.03f
+        if (artistText.isNotEmpty()) { c.save(); c.translate(pad, y); al.draw(c); c.restore() }
+        val out = ByteArrayOutputStream()
+        bmp.compress(Bitmap.CompressFormat.JPEG, 88, out)
+        bmp.recycle()
+        return out.toByteArray()
     }
 
     // drops "(feat. X)", "[Remastered]", "- Radio Edit" and similar noise that spoils the search
@@ -76,7 +171,10 @@ object CoverArtFinder {
 
     private fun get(url: String): String? {
         val req = Request.Builder().url(url).header("User-Agent", "URLRadio-Navara/1.0").build()
-        client.newCall(req).execute().use { r -> return if (r.isSuccessful) r.body?.string() else null }
+        client.newCall(req).execute().use { r ->
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
+            return r.body?.string()
+        }
     }
 
     private fun itunes(artist: String, title: String): String? {
@@ -105,7 +203,7 @@ object CoverArtFinder {
     private fun download(url: String): ByteArray? {
         val req = Request.Builder().url(url).header("User-Agent", "URLRadio-Navara/1.0").build()
         client.newCall(req).execute().use { r ->
-            if (!r.isSuccessful) return null
+            if (!r.isSuccessful) throw IOException("HTTP ${r.code}")
             val b = r.body?.bytes() ?: return null
             return b.takeIf { it.size in 2_000..900_000 }
         }

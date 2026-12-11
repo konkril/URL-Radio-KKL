@@ -689,9 +689,34 @@ class PlayerService : MediaLibraryService() {
     }
 
     private suspend fun searchCover(mediaId: String, artist: String, title: String) {
-        val bytes = withContext(Dispatchers.IO) { CoverArtFinder.find(artist, title) }
-        com.jamal2367.urlradio.log.AppLog.d("Cover", "'$artist' / '$title' -> ${bytes?.size ?: 0} bytes")
-        putCover(mediaId, bytes)
+        CoverArtFinder.init(applicationContext)
+        var result = withContext(Dispatchers.IO) { CoverArtFinder.lookup(artist, title) }
+        // no connection: the cover on screen stays and the search is tried again a few times
+        val waits = longArrayOf(4_000, 12_000, 30_000, 60_000)
+        var n = 0
+        while (result.failed && n < waits.size) {
+            com.jamal2367.urlradio.log.AppLog.d("Cover", "'$artist' / '$title' -> no connection, trying again in ${waits[n] / 1000} s")
+            delay(waits[n])
+            n++
+            if (player.currentMediaItem?.mediaId != mediaId) return
+            result = withContext(Dispatchers.IO) { CoverArtFinder.lookup(artist, title) }
+        }
+        val bytes = result.bytes
+        com.jamal2367.urlradio.log.AppLog.d("Cover", "'$artist' / '$title' -> ${bytes?.size ?: 0} bytes${if (result.failed) " (no connection)" else ""}")
+        when {
+            bytes != null -> putCover(mediaId, bytes)
+            result.failed -> {
+                // still no connection: keep what is shown; only when nothing is shown a card is made
+                val shown = player.currentMediaItem?.mediaMetadata
+                if (shown?.artworkData == null && shown?.artworkUri == null) putCover(mediaId, CoverArtFinder.card(artist, title))
+            }
+            else -> {
+                // no cover exists: the station logo / the picture of the file, or a card with the name of the song
+                val baseMd = baseItem?.takeIf { it.mediaId == mediaId }?.mediaMetadata
+                if (baseMd?.artworkData != null || baseMd?.artworkUri != null) putCover(mediaId, null)
+                else putCover(mediaId, CoverArtFinder.card(artist, title))
+            }
+        }
     }
 
     /* Puts the cover on the playing item (null restores the original artwork). Same URI, so ExoPlayer updates the item in place. */
