@@ -82,14 +82,26 @@ object VisualizerEngine {
     fun evaluate(context: Context) {
         val ctx = context.applicationContext
         appContext = ctx
-        if (widgetIds(ctx).isEmpty() || !hasPermission(ctx)) {
+        if (widgetIds(ctx).isEmpty()) {
             release()
+            stopAnimation()
             return
         }
         val target: Int = when {
             playing && sessionId != 0 -> sessionId
-            RadioWidget.source(ctx) == RadioWidget.Src.FM -> 0
+            RadioWidget.source(ctx) == RadioWidget.Src.FM -> -2   // the FM sound does not pass through Android: an animation instead
             else -> -1
+        }
+        if (target == -2) {
+            release()
+            startAnimation()
+            return
+        }
+        stopAnimation()
+        // reading the audio needs the microphone permission; the animation for FM does not
+        if (!hasPermission(ctx)) {
+            release()
+            return
         }
         if (target == attachedTo && visualizer != null) return
         release()
@@ -98,6 +110,118 @@ object VisualizerEngine {
             return
         }
         attach(ctx, target)
+    }
+
+    /* ---- animation for FM ---- */
+
+    private val handler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var animating = false
+    private var frame = 0
+    private var modeIndex = 0
+    private var modeFrames = 0
+    private var tickerX = BMP_W.toFloat()
+    private val autoModes = listOf("ticker", "eq", "wave", "ticker", "pulse")
+    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        isFakeBoldText = true
+        textSize = BMP_H * 0.52f
+    }
+    private var textGradientReady = false
+
+    private fun startAnimation() {
+        if (animating) return
+        animating = true
+        idleDrawn = false
+        tickerX = BMP_W.toFloat()
+        handler.post(animationTick)
+    }
+
+    private fun stopAnimation() {
+        animating = false
+        handler.removeCallbacks(animationTick)
+    }
+
+    private val animationTick = object : Runnable {
+        override fun run() {
+            val ctx = appContext
+            if (!animating || ctx == null) return
+            if (widgetIds(ctx).isEmpty()) { animating = false; return }
+            try {
+                frame++
+                val chosen = com.jamal2367.urlradio.PlayerOptions.fmAnimation
+                val mode = if (chosen == "auto") autoModes[modeIndex % autoModes.size] else chosen
+                modeFrames++
+                var modeDone = false
+                when (mode) {
+                    "ticker" -> modeDone = drawTicker(ctx)
+                    "eq" -> { fakeEq(); draw() }
+                    "wave" -> { fakeWave(); draw() }
+                    else -> { fakePulse(); draw() }
+                }
+                if (chosen == "auto" && (modeDone || (mode != "ticker" && modeFrames > 130))) {
+                    modeIndex++
+                    modeFrames = 0
+                    tickerX = BMP_W.toFloat()
+                }
+                push(ctx)
+            } catch (e: Throwable) {
+                AppLog.e(TAG, "animation failed", e)
+            }
+            if (animating) handler.postDelayed(this, 100)
+        }
+    }
+
+    private fun fakeEq() {
+        for (i in 0 until BARS) {
+            val speed = 0.11f + (i % 5) * 0.045f
+            val v = 0.28f + 0.5f * kotlin.math.abs(kotlin.math.sin(frame * speed + i * 1.7f))
+            levels[i] = v
+            peaks[i] = max(peaks[i] - 0.02f, v)
+        }
+    }
+
+    private fun fakeWave() {
+        for (i in 0 until BARS) {
+            val v = 0.5f + 0.42f * kotlin.math.sin(frame * 0.22f - i * 0.33f)
+            levels[i] = v
+            peaks[i] = max(peaks[i] - 0.02f, v)
+        }
+    }
+
+    private fun fakePulse() {
+        val pos = (frame * 0.45f) % (BARS + 8)
+        for (i in 0 until BARS) {
+            val d = i - pos
+            val v = 0.12f + 0.88f * kotlin.math.exp(-(d * d) / 9f)
+            levels[i] = v
+            peaks[i] = max(peaks[i] - 0.03f, v)
+        }
+    }
+
+    /* The sign: "FM 91.3 · station" runs from right to left. Returns true when it has run through once. */
+    private fun drawTicker(ctx: Context): Boolean {
+        val info = com.jamal2367.urlradio.fm.FmController.get(ctx).info.value
+        val freq = if (info.freqKhz > 0) "FM " + com.jamal2367.urlradio.fm.FmController.formatMhz(info.freqKhz) + " MHz" else "Radio FM"
+        val text = if (info.name.isNotBlank()) "$freq   \u2022   ${info.name}   \u2022   " else "$freq   \u2022   "
+        val w = textPaint.measureText(text)
+        if (!textGradientReady) {
+            textPaint.shader = android.graphics.LinearGradient(
+                0f, 0f, BMP_W.toFloat(), 0f,
+                intArrayOf(Color.parseColor("#1DE9B6"), Color.parseColor("#FFEB3B"), Color.parseColor("#FF5252")),
+                null, android.graphics.Shader.TileMode.CLAMP
+            )
+            textGradientReady = true
+        }
+        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
+        val baseline = BMP_H / 2f - (textPaint.ascent() + textPaint.descent()) / 2f
+        // the text repeats, so there is never an empty sign
+        var x = tickerX
+        while (x < BMP_W) {
+            canvas.drawText(text, x, baseline, textPaint)
+            x += w
+        }
+        tickerX -= 7f
+        if (tickerX < -w) { tickerX += w; return true }
+        return false
     }
 
     private fun attach(ctx: Context, session: Int) {
@@ -121,6 +245,12 @@ object VisualizerEngine {
             attachedTo = -1
             AppLog.e(TAG, "could not read the audio of session $session", e)
         }
+    }
+
+    /* The last visualizer widget was removed */
+    fun shutdown() {
+        release()
+        stopAnimation()
     }
 
     @Synchronized

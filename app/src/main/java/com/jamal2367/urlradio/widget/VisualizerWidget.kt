@@ -38,6 +38,6 @@ class VisualizerWidget : AppWidgetProvider() {
     }
 
     override fun onDisabled(context: Context) {
-        VisualizerEngine.release()
+        VisualizerEngine.shutdown()
     }
 }
