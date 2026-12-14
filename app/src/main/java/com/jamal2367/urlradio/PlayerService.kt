@@ -98,6 +98,8 @@ import com.jamal2367.urlradio.cover.CoverArtFinder
  */
 // tracks loaded at once for local music (the rest of the library comes with the next shuffle)
 private const val LOCAL_QUEUE_SIZE = 300
+// seconds after a dropped connection in which a blank title does not take the cover away
+private const val DROP_WINDOW_MS = 45_000L
 
 @UnstableApi
 class PlayerService : MediaLibraryService() {
@@ -638,6 +640,29 @@ class PlayerService : MediaLibraryService() {
 
     /* ---- online cover art ---- */
     private var coverJob: Job? = null
+    // the last online cover of a radio song, and when the stream last dropped: after a reconnection the cover comes back
+    private var lastCoverMediaId: String? = null
+    private var lastCoverBytes: ByteArray? = null
+    private var lastDropAt: Long = -DROP_WINDOW_MS
+    private var previousPlaybackState: Int = Player.STATE_IDLE
+
+    private fun recentlyDropped(): Boolean = SystemClock.elapsedRealtime() - lastDropAt < DROP_WINDOW_MS
+
+    private fun noteDrop(why: String) {
+        lastDropAt = SystemClock.elapsedRealtime()
+        com.jamal2367.urlradio.log.AppLog.d("Stream", "connection problem ($why): the cover stays until the stream is back")
+    }
+
+    /* The stream is back: if the cover of the song was lost on the way, it goes on again */
+    private fun reapplyCoverAfterDrop() {
+        val bytes = lastCoverBytes ?: return
+        val current = player.currentMediaItem ?: return
+        if (current.mediaId != lastCoverMediaId) return
+        val shown = current.mediaMetadata.artworkData
+        if (shown != null && shown.contentEquals(bytes)) return
+        com.jamal2367.urlradio.log.AppLog.d("Stream", "stream is back: the cover is put on again")
+        putCover(current.mediaId, bytes)
+    }
     // the item as it was built, before any online cover was put on it (its artwork is the fallback)
     private var baseItem: MediaItem? = null
 
@@ -682,7 +707,16 @@ class PlayerService : MediaLibraryService() {
         val item = player.currentMediaItem ?: return
         if (item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) return
         val stationName = item.mediaMetadata.artist?.toString().orEmpty()
-        if (streamTitle.isBlank() || streamTitle.trim() == stationName.trim()) { putCover(item.mediaId, null); return }
+        if (streamTitle.isBlank() || streamTitle.trim() == stationName.trim()) {
+            // right after a dropped connection the stream starts with an empty title: the cover of the song stays
+            if (recentlyDropped() && lastCoverMediaId == item.mediaId && lastCoverBytes != null) {
+                com.jamal2367.urlradio.log.AppLog.d("Stream", "empty title after the drop: the cover stays")
+                putCover(item.mediaId, lastCoverBytes)
+                return
+            }
+            putCover(item.mediaId, null)
+            return
+        }
         val (artist, title) = CoverArtFinder.split(streamTitle)
         coverJob?.cancel()
         coverJob = serviceScope.launch { searchCover(item.mediaId, artist, title) }
@@ -724,6 +758,10 @@ class PlayerService : MediaLibraryService() {
         val current = player.currentMediaItem ?: return
         if (current.mediaId != mediaId) return
         val base = baseItem?.takeIf { it.mediaId == mediaId } ?: return
+        if (bytes != null && !mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)) {
+            lastCoverMediaId = mediaId
+            lastCoverBytes = bytes
+        }
         val md = current.mediaMetadata.buildUpon().apply {
             if (bytes != null) {
                 setArtworkData(bytes, MediaMetadata.PICTURE_TYPE_FRONT_COVER)
@@ -756,6 +794,7 @@ class PlayerService : MediaLibraryService() {
         }
         // append metadata to metadata history
         metadataHistory.add(metadataString)
+        com.jamal2367.urlradio.log.AppLog.d("Meta", "title: '${metadata.trim()}'")
         if (this::player.isInitialized) requestRadioCover(metadata.trim())
         // trim metadata list
         if (metadataHistory.size > Keys.DEFAULT_SIZE_OF_METADATA_HISTORY) {
@@ -1141,6 +1180,11 @@ class PlayerService : MediaLibraryService() {
 
         override fun onPlaybackStateChanged(playbackState: Int) {
             super.onPlaybackStateChanged(playbackState)
+            // a radio stream that was playing and starts buffering again: the connection dropped
+            if (playbackState == Player.STATE_BUFFERING && previousPlaybackState == Player.STATE_READY &&
+                player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) noteDrop("buffering")
+            if (playbackState == Player.STATE_READY && recentlyDropped()) reapplyCoverAfterDrop()
+            previousPlaybackState = playbackState
             updateWidgets()
             // stopped (also by the sleep timer), failed or ended
             if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
@@ -1174,6 +1218,7 @@ class PlayerService : MediaLibraryService() {
             super.onPlayerError(error)
             Log.d(tag, "PlayerError occurred: ${error.errorCodeName}")
             com.jamal2367.urlradio.log.AppLog.e("Player", "error ${error.errorCodeName}", error)
+            if (player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) noteDrop(error.errorCodeName)
             // a dropped connection (hotspot or Bluetooth link hiccup) must not leave the radio silent
             if (isNetworkError(error) && player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) scheduleReconnect()
         }
@@ -1246,6 +1291,8 @@ class PlayerService : MediaLibraryService() {
                 delay(5000L)
                 if (!player.playWhenReady || player.playbackState != Player.STATE_IDLE) break
                 Log.d(tag, "Reconnecting, attempt ${attempt + 1}")
+                com.jamal2367.urlradio.log.AppLog.d("Stream", "reconnecting, attempt ${attempt + 1}")
+                lastDropAt = SystemClock.elapsedRealtime()
                 player.prepare()
                 attempt++
             }
@@ -1261,6 +1308,8 @@ class PlayerService : MediaLibraryService() {
                 Handler(Looper.getMainLooper()).post {
                     if (player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
                         Log.d(tag, "Network available again - restarting playback")
+                        com.jamal2367.urlradio.log.AppLog.d("Stream", "network is back: restarting playback")
+                        lastDropAt = SystemClock.elapsedRealtime()
                         player.prepare()
                     }
                 }

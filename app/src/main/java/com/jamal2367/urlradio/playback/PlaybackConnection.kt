@@ -73,6 +73,26 @@ class PlaybackConnection(
     private val controller: MediaController?
         get() = controllerFuture?.takeIf { it.isDone && !it.isCancelled }?.get()
 
+    // what the user asked while the controller was not ready (the app was just opened, or the service had been closed)
+    private var pending: ((MediaController) -> Unit)? = null
+
+    /*
+     * Runs the action at once when the controller is connected. Otherwise the last wish is kept
+     * and runs as soon as the connection is ready - a tap is never lost. A connection that has
+     * died (the unit closed the service) is built again.
+     */
+    private fun withController(what: String, action: (MediaController) -> Unit) {
+        val c = controller
+        if (c != null && c.isConnected) {
+            action(c)
+            return
+        }
+        com.jamal2367.urlradio.log.AppLog.d("Control", "$what: the player was not connected yet - waiting for the connection")
+        pending = action
+        if (c != null) release()
+        connect()
+    }
+
     private val listener = object : Player.Listener {
 
         override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
@@ -189,6 +209,11 @@ class PlaybackConnection(
         refreshMetadataHistory()
         refreshRecordingState()
         startPolling()
+        pending?.let {
+            pending = null
+            com.jamal2367.urlradio.log.AppLog.d("Control", "connected: running the tap that was waiting")
+            it(controller)
+        }
     }
 
     /*
@@ -299,49 +324,50 @@ class PlaybackConnection(
     }
 
     /* Starts playback of a station, replacing whatever was playing. */
-    fun play(station: Station) {
-        val controller = this.controller ?: return
+    fun play(station: Station) = withController("play station") { controller ->
         if (controller.isPlaying) controller.pause()
         controller.setMediaItem(CollectionHelper.buildMediaItem(context, station))
         controller.prepare()
         controller.play()
     }
 
-    fun pause() {
-        controller?.pause()
-    }
+    fun pause() = withController("pause") { it.pause() }
 
     /* Plays a queue of local tracks, starting at startIndex. */
     fun playLocal(items: List<MediaItem>, startIndex: Int) {
-        val controller = this.controller ?: return
         if (items.isEmpty()) return
-        controller.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), 0L)
-        controller.prepare()
-        controller.play()
+        withController("play local") { controller ->
+            controller.setMediaItems(items, startIndex.coerceIn(0, items.lastIndex), 0L)
+            controller.prepare()
+            controller.play()
+        }
     }
 
     /* Play / pause whatever is loaded. */
-    fun togglePlay() {
-        val controller = this.controller ?: return
-        // nothing loaded: play() would make the service try an empty address (ERROR_CODE_IO_FILE_NOT_FOUND)
-        if (controller.currentMediaItem == null) return
-        if (controller.isPlaying) controller.pause() else controller.play()
+    fun togglePlay() = withController("play / pause") { controller ->
+        if (controller.currentMediaItem == null) {
+            // nothing loaded (the app was just restarted): the service loads the last source and plays it
+            val local = com.jamal2367.urlradio.widget.RadioWidget.source(context) == com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL
+            androidx.core.content.ContextCompat.startForegroundService(
+                context,
+                android.content.Intent(context, PlayerService::class.java).setAction(if (local) Keys.ACTION_SOURCE_LOCAL else Keys.ACTION_SOURCE_URL)
+            )
+        } else if (controller.isPlaying || controller.playWhenReady) {
+            controller.pause()
+        } else {
+            controller.play()
+        }
     }
 
-    fun skipToNext() {
-        controller?.seekToNext()
-    }
+    fun skipToNext() = withController("next") { it.seekToNext() }
 
-    fun skipToPrevious() {
-        controller?.seekToPrevious()
-    }
+    fun skipToPrevious() = withController("previous") { it.seekToPrevious() }
 
     /*
      * Tapping the station that is currently playing pauses it; tapping any other station
      * starts that one. Mirrors the behavior of the old onPlayButtonTapped.
      */
-    fun togglePlayPause(station: Station) {
-        val controller = this.controller ?: return
+    fun togglePlayPause(station: Station) = withController("station tapped") { controller ->
         if (controller.isPlaying && station.uuid == _state.value.stationUuid) {
             controller.pause()
         } else {
@@ -350,8 +376,7 @@ class PlaybackConnection(
     }
 
     /* Plays a stream address that is not part of the collection. */
-    fun playStreamDirectly(streamUri: String) {
-        val controller = this.controller ?: return
+    fun playStreamDirectly(streamUri: String) = withController("play address") { controller ->
         val args = Bundle().apply { putString(Keys.KEY_STREAM_URI, streamUri) }
         controller.sendCustomCommand(SessionCommand(Keys.CMD_PLAY_STREAM, Bundle.EMPTY), args)
     }
