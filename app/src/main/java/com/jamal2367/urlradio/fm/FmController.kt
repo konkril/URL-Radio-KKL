@@ -101,11 +101,81 @@ class FmController(private val context: Context) {
 
     private fun logoFile(khz: Int) = java.io.File(java.io.File(context.filesDir, "fm_logos_auto"), "$khz.img")
 
+    private fun customLogoFile(khz: Int) = java.io.File(java.io.File(context.filesDir, "fm_logos_custom"), "$khz.img")
+
     private fun infoFor(khz: Int): FmInfo {
         if (khz <= 0) return FmInfo(0, "", "")
-        val name = FmStations.nameFor(khz) ?: prefs.getString("auto_name_$khz", null).orEmpty()
-        val file = logoFile(khz)
+        // the owner's own name first, then the table, then what the logo search found
+        val custom = prefs.getString("custom_name_$khz", null)?.takeIf { it.isNotBlank() }
+        val raw = custom
+            ?: FmStations.nameFor(khz)
+            ?: prefs.getString("auto_name_$khz", null)?.takeIf { it.isNotBlank() }.orEmpty()
+        val name = if (custom != null) custom else FmStations.display(raw, khz)
+        // the owner's own picture first, then the one found on the internet
+        val file = customLogoFile(khz).takeIf { it.isFile && it.length() > 0 } ?: logoFile(khz)
         return FmInfo(khz, name, if (file.isFile && file.length() > 0) android.net.Uri.fromFile(file).toString() else "")
+    }
+
+    /* ---- changes made by hand: they win over the table and the search ---- */
+
+    private fun changed(khz: Int) {
+        if (_freqKhz.value == khz) _info.value = infoFor(khz)
+        com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
+    }
+
+    /** The name written by the owner for this frequency (blank = back to the automatic one). */
+    fun setCustomName(khz: Int, name: String) {
+        if (khz <= 0) return
+        val e = prefs.edit()
+        if (name.isBlank()) e.remove("custom_name_$khz") else e.putString("custom_name_$khz", name.trim())
+        e.apply()
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "name of ${formatMhz(khz)} set by hand: '${name.trim()}'")
+        changed(khz)
+    }
+
+    /** The owner's picture (from a file or from the internet), shrunk and stored. [done] runs on the main thread. */
+    fun setCustomLogo(khz: Int, bytes: ByteArray?, fromUrl: String?, done: (Boolean) -> Unit) {
+        scope.launch {
+            val ok = try {
+                val data = bytes ?: fromUrl?.let { FmLogoFinder.download(it) }
+                val bmp = data?.let { shrink(it) }
+                if (bmp == null) false else {
+                    val f = customLogoFile(khz)
+                    f.parentFile?.mkdirs()
+                    java.io.FileOutputStream(f).use { out -> bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+                    com.jamal2367.urlradio.log.AppLog.d(TAG, "logo of ${formatMhz(khz)} set by hand (${f.length()} bytes)")
+                    true
+                }
+            } catch (e: Exception) {
+                com.jamal2367.urlradio.log.AppLog.e(TAG, "could not set the logo by hand", e)
+                false
+            }
+            android.os.Handler(android.os.Looper.getMainLooper()).post {
+                if (ok) changed(khz)
+                done(ok)
+            }
+        }
+    }
+
+    /** Back to the automatic name and logo; the logo is looked for again. */
+    fun resetCustom(khz: Int) {
+        prefs.edit().remove("custom_name_$khz").remove("auto_name_$khz").remove("tried_$khz").apply()
+        customLogoFile(khz).delete()
+        logoFile(khz).delete()
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "${formatMhz(khz)} back to automatic")
+        changed(khz)
+        searchLogo(khz)
+    }
+
+    /* A picture of any size, decoded at most 800 px wide */
+    private fun shrink(data: ByteArray): android.graphics.Bitmap? {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, o)
+        if (o.outWidth <= 0) return null
+        var sample = 1
+        while (o.outWidth / (sample * 2) >= 800) sample *= 2
+        val opts = android.graphics.BitmapFactory.Options().apply { inSampleSize = sample }
+        return android.graphics.BitmapFactory.decodeByteArray(data, 0, data.size, opts)
     }
 
     /* Looks for the logo of the station being heard, unless there is one already or it was looked for a short while ago */
@@ -129,7 +199,11 @@ class FmController(private val context: Context) {
         val known = infoFor(khz)
         if (known.logoUri.isNotEmpty()) return false
         val result = try {
-            FmLogoFinder.find(known.name, formatMhz(khz))
+            // the name to look for: the owner's, the table's, or the one an earlier search found
+            val searchName = prefs.getString("custom_name_$khz", null)?.takeIf { it.isNotBlank() }
+                ?: FmStations.nameFor(khz)
+                ?: prefs.getString("auto_name_$khz", null).orEmpty()
+            FmLogoFinder.find(searchName, formatMhz(khz))
         } catch (e: Exception) {
             com.jamal2367.urlradio.log.AppLog.e(TAG, "logo search failed", e)
             return false

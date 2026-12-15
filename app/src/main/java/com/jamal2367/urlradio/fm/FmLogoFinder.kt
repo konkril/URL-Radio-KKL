@@ -2,8 +2,9 @@
  * FmLogoFinder.kt
  * Finds the logo of an FM station on the internet, and draws a stand-in card when there is none
  *
- * Sources, in this order: the Radio Browser directory (station icons, Dominican Republic first),
- * then Wikipedia's page picture. Blocking: call from a background dispatcher.
+ * Sources, in this order: logos known for sure, TuneIn (Dominican stations), the Radio Browser
+ * directory (station icons, Dominican Republic first), then Wikipedia's page picture.
+ * Blocking: call from a background dispatcher.
  *
  * This file is part of URL Radio
  * Licensed under the MIT-License
@@ -43,11 +44,48 @@ object FmLogoFinder {
     private const val UA = "URLRadio/1.0 (Android head unit)"
     private val RADIO_BROWSER = listOf("https://de1.api.radio-browser.info", "https://nl1.api.radio-browser.info", "https://at1.api.radio-browser.info")
 
+    // logos known for sure, by frequency ("91.3" -> picture)
+    private val KNOWN_LOGOS = mapOf(
+        "91.3" to "https://cdn-profiles.tunein.com/s13440/images/logog.jpg",   // La 91
+    )
+
+    /** A picture from an address (used when the owner pastes one). Null when it is not an image. */
+    fun download(url: String): ByteArray? {
+        val u = url.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it" }
+        val bytes = get(u) ?: return null
+        return bytes.takeIf { widthOf(it) >= 16 }
+    }
+
     /** [name] may be empty (frequency only); [mhz] is like "96.3". */
     fun find(name: String, mhz: String): Result {
         var reachable = false
+        // 0) a logo known for sure
+        KNOWN_LOGOS[mhz]?.let { u ->
+            try {
+                val b = get(u)
+                reachable = true
+                if (b != null && widthOf(b) >= 64) return Result(Found(b, null), true)
+            } catch (e: Exception) {
+                // falls through to the searches
+            }
+        }
+        // 1) TuneIn: the Dominican stations with their logos
+        if (name.isNotBlank()) {
+            try {
+                val list = searchTuneIn(name)
+                reachable = true
+                val ranked = list.sortedByDescending { score(it.first, name, mhz) }
+                val best = pickBest(ranked.filter { score(it.first, name, mhz) > 0 }.map { it.second })
+                if (best != null) {
+                    val title = ranked.firstOrNull { it.second == best.second }?.first
+                    return Result(Found(best.first, null), true).also { com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "TuneIn: '$title'") }
+                }
+            } catch (e: Exception) {
+                // no TuneIn answer: the other sources follow
+            }
+        }
         val queries = listOfNotNull(name.takeIf { it.isNotBlank() }, mhz)
-        // 1) radio directory: icons of the stations of the country
+        // 2) radio directory: icons of the stations of the country
         for (q in queries) {
             val list = try {
                 searchDirectory(q).also { reachable = true }
@@ -61,7 +99,7 @@ object FmLogoFinder {
                 return Result(Found(best.first, title), true)
             }
         }
-        // 2) Wikipedia: the picture of the station's page
+        // 3) Wikipedia: the picture of the station's page
         if (name.isNotBlank()) {
             try {
                 val bytes = wikipediaImage(name)
@@ -72,6 +110,32 @@ object FmLogoFinder {
             }
         }
         return Result(null, reachable)
+    }
+
+    /* ---- TuneIn ---- */
+
+    // (station name, logo url): only Dominican entries; the bigger picture is tried before the small one
+    private fun searchTuneIn(query: String): List<Pair<String, String>> {
+        val body = get("https://opml.radiotime.com/Search.ashx?render=json&query=${enc(query)}")?.toString(Charsets.UTF_8)
+            ?: throw java.io.IOException("TuneIn gave no answer")
+        val out = ArrayList<Pair<String, String>>()
+        fun walk(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                walk(o.optJSONArray("children"))
+                val text = o.optString("text")
+                val image = o.optString("image").trim()
+                val where = norm(text + " " + o.optString("subtext"))
+                if (image.isEmpty() || !(where.contains("dominican") || where.contains("dominicana"))) continue
+                val https = image.replace("http://", "https://")
+                // ...q.jpg is the small one; ...g.jpg is the large one
+                if (https.endsWith("q.jpg")) out += text to https.removeSuffix("q.jpg") + "g.jpg"
+                out += text to https
+            }
+        }
+        walk(JSONObject(body).optJSONArray("body"))
+        return out
     }
 
     /* ---- Radio Browser ---- */
@@ -105,6 +169,8 @@ object FmLogoFinder {
         if (mhz.isNotEmpty() && Regex("(^|[^0-9])" + Regex.escape(mhz) + "([^0-9]|$)").containsMatchIn(n)) s += 2
         val tokens = tokens(name)
         if (tokens.isNotEmpty() && tokens.all { n.contains(it) }) s += 3
+        // names with no word of their own ("La 91") match as a whole
+        else if (tokens.isEmpty() && norm(name).isNotBlank() && n.contains(norm(name))) s += 3
         return s
     }
 
@@ -177,7 +243,10 @@ object FmLogoFinder {
 
     /* ---- stand-in card: used when no logo exists ---- */
 
-    /** A square picture with the station's name and frequency, in a colour taken from the name. */
+    /**
+     * A square picture in a colour taken from the name. With a name it shows the name alone (the frequency
+     * is already written next to the picture); without one it shows the frequency, big.
+     */
     fun card(name: String, mhz: String, size: Int = 700): Bitmap {
         val bmp = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
         val c = Canvas(bmp)
@@ -193,20 +262,47 @@ object FmLogoFinder {
             typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
         }
         val cx = size / 2f
-        // frequency, big
-        white.textSize = size * 0.30f
-        c.drawText(mhz.ifEmpty { "FM" }, cx, size * 0.52f, white)
-        white.textSize = size * 0.07f
-        white.alpha = 200
-        c.drawText("FM  ·  MHz", cx, size * 0.62f, white)
-        // name, shrunk until it fits
-        if (name.isNotBlank()) {
-            white.alpha = 255
-            var ts = size * 0.09f
+        if (name.isBlank()) {
+            // nothing known but the frequency
+            white.textSize = size * 0.30f
+            c.drawText(mhz.ifEmpty { "FM" }, cx, size * 0.52f, white)
+            white.textSize = size * 0.07f
+            white.alpha = 200
+            c.drawText("FM  \u00B7  MHz", cx, size * 0.62f, white)
+            return bmp
+        }
+        // the name, in as few lines as fit (at most three), as big as possible
+        val maxWidth = size * 0.84f
+        var ts = size * 0.17f
+        var lines: List<String> = listOf(name)
+        while (ts >= size * 0.05f) {
             white.textSize = ts
-            while (white.measureText(name) > size * 0.86f && ts > size * 0.035f) { ts -= 2f; white.textSize = ts }
-            c.drawText(name, cx, size * 0.80f, white)
+            lines = wrap(name, white, maxWidth)
+            if (lines.size <= 3 && lines.all { white.measureText(it) <= maxWidth }) break
+            ts -= 2f
+        }
+        val lineHeight = ts * 1.18f
+        var y = size / 2f - (lines.size - 1) * lineHeight / 2f - (white.ascent() + white.descent()) / 2f
+        for (line in lines) {
+            c.drawText(line, cx, y, white)
+            y += lineHeight
         }
         return bmp
+    }
+
+    private fun wrap(text: String, paint: Paint, maxWidth: Float): List<String> {
+        val out = mutableListOf<String>()
+        var line = ""
+        for (word in text.split(' ').filter { it.isNotEmpty() }) {
+            val tryLine = if (line.isEmpty()) word else "$line $word"
+            if (line.isNotEmpty() && paint.measureText(tryLine) > maxWidth) {
+                out += line
+                line = word
+            } else {
+                line = tryLine
+            }
+        }
+        if (line.isNotEmpty()) out += line
+        return out
     }
 }

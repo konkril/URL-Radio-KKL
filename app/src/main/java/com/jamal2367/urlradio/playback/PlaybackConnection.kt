@@ -359,9 +359,25 @@ class PlaybackConnection(
         }
     }
 
-    fun skipToNext() = withController("next") { it.seekToNext() }
+    /*
+     * The session does not let a controller call next / previous (log: "Controller isn't allowed
+     * to call command 9 / 7"), so the arrows go to the service the same way the widget's do.
+     */
+    fun skipToNext() = skipViaService(Keys.ACTION_NEXT, "next")
 
-    fun skipToPrevious() = withController("previous") { it.seekToPrevious() }
+    fun skipToPrevious() = skipViaService(Keys.ACTION_PREVIOUS, "previous")
+
+    private fun skipViaService(action: String, what: String) {
+        com.jamal2367.urlradio.log.AppLog.d("Control", "arrow: $what (through the service)")
+        try {
+            androidx.core.content.ContextCompat.startForegroundService(
+                context,
+                android.content.Intent(context, PlayerService::class.java).setAction(action)
+            )
+        } catch (e: Exception) {
+            com.jamal2367.urlradio.log.AppLog.e("Control", "arrow: $what failed: ${e.message}")
+        }
+    }
 
     /*
      * Tapping the station that is currently playing pauses it; tapping any other station

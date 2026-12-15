@@ -216,8 +216,14 @@ class RadioWidget : AppWidgetProvider() {
             val subtitle: String
             when (src) {
                 Src.FM -> {
-                    title = if (freq > 0) "FM ${FmController.formatMhz(freq)} MHz" else "Radio FM"
-                    subtitle = fmInfo.name.ifEmpty { "Radio del vehículo" }
+                    val mhz = if (freq > 0) "${FmController.formatMhz(freq)} MHz" else ""
+                    if (fmInfo.name.isNotEmpty()) {
+                        title = fmInfo.name
+                        subtitle = mhz
+                    } else {
+                        title = mhz.ifEmpty { "Radio FM" }
+                        subtitle = if (mhz.isNotEmpty()) "Radio FM" else "Radio del vehículo"
+                    }
                 }
                 Src.LOCAL -> {
                     title = if (s.isLocal) s.localTitle.ifEmpty { "Música local" } else "Música local"

@@ -12,7 +12,9 @@ package com.jamal2367.urlradio.ui.nowplaying
 
 import androidx.compose.foundation.background
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -32,7 +34,10 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -70,6 +75,7 @@ import com.jamal2367.urlradio.playback.PlaybackUiState
 
 private enum class Source(val label: String) { Local("Local"), Url("URL Radio"), Fm("Radio FM") }
 
+@OptIn(ExperimentalFoundationApi::class)
 @Composable
 fun NowPlayingScreen(
     playback: PlaybackUiState,
@@ -128,6 +134,68 @@ fun NowPlayingScreen(
         }
     }
 
+    // ---- FM: name and picture changed by hand (long press on the picture or the name) ----
+    var fmMenu by remember { mutableStateOf(false) }
+    var fmAsk by remember { mutableStateOf<String?>(null) }   // "name" or "url"
+    var fmText by remember { mutableStateOf("") }
+    val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
+        androidx.activity.result.contract.ActivityResultContracts.GetContent()
+    ) { uri ->
+        if (uri != null && freq > 0) {
+            val bytes = runCatching { context.contentResolver.openInputStream(uri)?.use { it.readBytes() } }.getOrNull()
+            fm.setCustomLogo(freq, bytes, null) { ok ->
+                android.widget.Toast.makeText(context, if (ok) "Imagen guardada" else "No se pudo usar esa imagen", android.widget.Toast.LENGTH_SHORT).show()
+            }
+        }
+    }
+    val fmLabel = if (freq > 0) "${FmController.formatMhz(freq)} MHz" else "FM"
+    if (fmMenu && freq > 0) {
+        AlertDialog(
+            onDismissRequest = { fmMenu = false },
+            title = { Text("Radio FM · $fmLabel") },
+            text = {
+                Column {
+                    TextButton(onClick = { fmMenu = false; fmText = fmInfo.name; fmAsk = "name" }) { Text("Cambiar el nombre", fontSize = 20.sp) }
+                    TextButton(onClick = {
+                        fmMenu = false
+                        try { pickImage.launch("image/*") } catch (e: Exception) {
+                            android.widget.Toast.makeText(context, "Esta radio no tiene galería: usa la dirección de internet", android.widget.Toast.LENGTH_LONG).show()
+                        }
+                    }) { Text("Elegir una imagen del equipo", fontSize = 20.sp) }
+                    TextButton(onClick = { fmMenu = false; fmText = ""; fmAsk = "url" }) { Text("Imagen desde una dirección de internet", fontSize = 20.sp) }
+                    TextButton(onClick = { fmMenu = false; fm.resetCustom(freq) }) { Text("Volver al nombre y logo automáticos", fontSize = 20.sp) }
+                }
+            },
+            confirmButton = { TextButton(onClick = { fmMenu = false }) { Text("Cerrar") } },
+        )
+    }
+    if (fmAsk != null && freq > 0) {
+        val isName = fmAsk == "name"
+        AlertDialog(
+            onDismissRequest = { fmAsk = null },
+            title = { Text(if (isName) "Nombre de la emisora ($fmLabel)" else "Dirección de la imagen ($fmLabel)") },
+            text = {
+                OutlinedTextField(
+                    value = fmText,
+                    onValueChange = { fmText = it },
+                    singleLine = true,
+                    placeholder = { Text(if (isName) "Por ejemplo: La 91" else "https://...") },
+                )
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val text = fmText
+                    fmAsk = null
+                    if (isName) fm.setCustomName(freq, text)
+                    else if (text.isNotBlank()) fm.setCustomLogo(freq, null, text) { ok ->
+                        android.widget.Toast.makeText(context, if (ok) "Imagen guardada" else "No se pudo bajar esa imagen", android.widget.Toast.LENGTH_SHORT).show()
+                    }
+                }) { Text("Guardar") }
+            },
+            dismissButton = { TextButton(onClick = { fmAsk = null }) { Text("Cancelar") } },
+        )
+    }
+
     Row(
         modifier = modifier
             .fillMaxSize()
@@ -142,7 +210,8 @@ fun NowPlayingScreen(
                 .fillMaxHeight()
                 .aspectRatio(1f, matchHeightConstraintsFirst = true)
                 .clip(RoundedCornerShape(20.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+                .background(MaterialTheme.colorScheme.surfaceVariant)
+                .combinedClickable(onClick = {}, onLongClick = { if (source == Source.Fm && freq > 0) fmMenu = true }),
             contentAlignment = Alignment.Center,
         ) {
             if (source == Source.Fm) {
@@ -178,7 +247,12 @@ fun NowPlayingScreen(
             verticalArrangement = Arrangement.Center,
         ) {
             val (title, subtitle) = when (source) {
-                Source.Fm -> (if (freq > 0) "FM ${FmController.formatMhz(freq)} MHz" else "Radio FM") to fmInfo.name.ifEmpty { "Radio del vehículo" }
+                Source.Fm -> {
+                    // the name leads and the frequency is written once, small, below it
+                    val mhz = if (freq > 0) "${FmController.formatMhz(freq)} MHz" else ""
+                    if (fmInfo.name.isNotEmpty()) fmInfo.name to mhz
+                    else (mhz.ifEmpty { "Radio FM" }) to (if (mhz.isNotEmpty()) "Radio FM" else "Radio del vehículo")
+                }
                 Source.Local -> playback.mediaTitle.ifEmpty { "Nada en reproducción" } to playback.mediaArtist
                 Source.Url -> {
                     val song = playback.currentMetadata
@@ -186,7 +260,14 @@ fun NowPlayingScreen(
                     (song.ifEmpty { station.ifEmpty { "Elige una emisora" } }) to (if (song.isNotEmpty()) station else "")
                 }
             }
-            Text(title, style = MaterialTheme.typography.headlineMedium, fontWeight = FontWeight.Bold, maxLines = 2, overflow = TextOverflow.Ellipsis)
+            Text(
+                title,
+                style = MaterialTheme.typography.headlineMedium,
+                fontWeight = FontWeight.Bold,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.combinedClickable(onClick = {}, onLongClick = { if (source == Source.Fm && freq > 0) fmMenu = true }),
+            )
             if (subtitle.isNotEmpty()) {
                 Spacer(Modifier.height(4.dp))
                 Text(subtitle, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -196,6 +277,10 @@ fun NowPlayingScreen(
             if (source == Source.Fm) {
                 // the station is changed on the real radio; this only shows it
                 FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
+                if (freq > 0) {
+                    Spacer(Modifier.height(6.dp))
+                    Text("Mantén pulsada la imagen o el nombre para cambiarlos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {
                     val tint = MaterialTheme.colorScheme.onSecondaryContainer

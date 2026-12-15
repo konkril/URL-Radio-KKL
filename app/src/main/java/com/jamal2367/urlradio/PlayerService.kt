@@ -101,6 +101,9 @@ private const val LOCAL_QUEUE_SIZE = 300
 // seconds after a dropped connection in which a blank title does not take the cover away
 private const val DROP_WINDOW_MS = 45_000L
 
+/* an empty stream title after a real one is ignored for this long (calls, reconnections) */
+private const val EMPTY_TITLE_KEEP_MS = 5 * 60_000L
+
 @UnstableApi
 class PlayerService : MediaLibraryService() {
 
@@ -645,6 +648,11 @@ class PlayerService : MediaLibraryService() {
     private var lastCoverBytes: ByteArray? = null
     private var lastDropAt: Long = -DROP_WINDOW_MS
     private var previousPlaybackState: Int = Player.STATE_IDLE
+    // the last real song title of a radio station and when it arrived (empty titles after it are ignored for a while)
+    private var lastRealTitleMediaId: String? = null
+    private var lastRealTitleAt: Long = 0L
+    // when the playing item last changed (buffering right after that is not a dropped connection)
+    private var lastItemChangeAt: Long = -10_000L
 
     private fun recentlyDropped(): Boolean = SystemClock.elapsedRealtime() - lastDropAt < DROP_WINDOW_MS
 
@@ -784,7 +792,21 @@ class PlayerService : MediaLibraryService() {
          * the history whenever there was neither a title nor a loaded media item.
          */
         val stationName: String = player.currentMediaItem?.mediaMetadata?.artist?.toString().orEmpty()
-        val metadataString: String = metadata.trim().ifEmpty { stationName.trim() }
+        // an empty title in the middle of a song (a call, a reconnection, a blank between songs) does not
+        // erase the song, its cover or the line on screen: it is ignored for a while on the same station
+        val playingId: String? = if (this::player.isInitialized) player.currentMediaItem?.mediaId else null
+        val clean: String = metadata.trim()
+        val now = SystemClock.elapsedRealtime()
+        if (clean.isEmpty() && playingId != null && playingId == lastRealTitleMediaId &&
+            now - lastRealTitleAt < EMPTY_TITLE_KEEP_MS) {
+            com.jamal2367.urlradio.log.AppLog.d("Meta", "empty title ignored: the song and its cover stay")
+            return
+        }
+        if (clean.isNotEmpty() && clean != stationName.trim() && playingId != null) {
+            lastRealTitleMediaId = playingId
+            lastRealTitleAt = now
+        }
+        val metadataString: String = clean.ifEmpty { stationName.trim() }
         if (metadataString.isEmpty()) return
         // nothing to do when the stream repeats the entry that is already at the top
         if (metadataHistory.lastOrNull() == metadataString) return
@@ -1182,7 +1204,8 @@ class PlayerService : MediaLibraryService() {
             super.onPlaybackStateChanged(playbackState)
             // a radio stream that was playing and starts buffering again: the connection dropped
             if (playbackState == Player.STATE_BUFFERING && previousPlaybackState == Player.STATE_READY &&
-                player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true) noteDrop("buffering")
+                player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true &&
+                SystemClock.elapsedRealtime() - lastItemChangeAt > 5_000L) noteDrop("buffering")
             if (playbackState == Player.STATE_READY && recentlyDropped()) reapplyCoverAfterDrop()
             previousPlaybackState = playbackState
             updateWidgets()
@@ -1209,6 +1232,8 @@ class PlayerService : MediaLibraryService() {
             }
             // an in-place update of the same item (online cover) is not a new station
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId == baseItem?.mediaId) return
+            // a new station or track: buffering that follows is not a dropped connection
+            lastItemChangeAt = SystemClock.elapsedRealtime()
             // a recording belongs to one station
             stopRecording()
             onItemForCover(mediaItem)

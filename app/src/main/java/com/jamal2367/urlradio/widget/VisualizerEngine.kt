@@ -119,19 +119,13 @@ object VisualizerEngine {
     private var frame = 0
     private var modeIndex = 0
     private var modeFrames = 0
-    private var tickerX = BMP_W.toFloat()
-    private val autoModes = listOf("ticker", "eq", "wave", "ticker", "pulse")
-    private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-        isFakeBoldText = true
-        textSize = BMP_H * 0.52f
-    }
-    private var textGradientReady = false
+    // the animations that take turns while FM plays (no text: just bricks moving)
+    private val autoModes = listOf("eq", "wave", "pulse")
 
     private fun startAnimation() {
         if (animating) return
         animating = true
         idleDrawn = false
-        tickerX = BMP_W.toFloat()
         handler.post(animationTick)
     }
 
@@ -147,20 +141,16 @@ object VisualizerEngine {
             if (widgetIds(ctx).isEmpty()) { animating = false; return }
             try {
                 frame++
-                val chosen = com.jamal2367.urlradio.PlayerOptions.fmAnimation
-                val mode = if (chosen == "auto") autoModes[modeIndex % autoModes.size] else chosen
+                val mode = autoModes[modeIndex % autoModes.size]
                 modeFrames++
-                var modeDone = false
                 when (mode) {
-                    "ticker" -> modeDone = drawTicker(ctx)
                     "eq" -> { fakeEq(); draw() }
                     "wave" -> { fakeWave(); draw() }
                     else -> { fakePulse(); draw() }
                 }
-                if (chosen == "auto" && (modeDone || (mode != "ticker" && modeFrames > 130))) {
+                if (modeFrames > 130) {
                     modeIndex++
                     modeFrames = 0
-                    tickerX = BMP_W.toFloat()
                 }
                 push(ctx)
             } catch (e: Throwable) {
@@ -195,33 +185,6 @@ object VisualizerEngine {
             levels[i] = v
             peaks[i] = max(peaks[i] - 0.03f, v)
         }
-    }
-
-    /* The sign: "FM 91.3 · station" runs from right to left. Returns true when it has run through once. */
-    private fun drawTicker(ctx: Context): Boolean {
-        val info = com.jamal2367.urlradio.fm.FmController.get(ctx).info.value
-        val freq = if (info.freqKhz > 0) "FM " + com.jamal2367.urlradio.fm.FmController.formatMhz(info.freqKhz) + " MHz" else "Radio FM"
-        val text = if (info.name.isNotBlank()) "$freq   \u2022   ${info.name}   \u2022   " else "$freq   \u2022   "
-        val w = textPaint.measureText(text)
-        if (!textGradientReady) {
-            textPaint.shader = android.graphics.LinearGradient(
-                0f, 0f, BMP_W.toFloat(), 0f,
-                intArrayOf(Color.parseColor("#1DE9B6"), Color.parseColor("#FFEB3B"), Color.parseColor("#FF5252")),
-                null, android.graphics.Shader.TileMode.CLAMP
-            )
-            textGradientReady = true
-        }
-        canvas.drawColor(Color.TRANSPARENT, android.graphics.PorterDuff.Mode.CLEAR)
-        val baseline = BMP_H / 2f - (textPaint.ascent() + textPaint.descent()) / 2f
-        // the text repeats, so there is never an empty sign
-        var x = tickerX
-        while (x < BMP_W) {
-            canvas.drawText(text, x, baseline, textPaint)
-            x += w
-        }
-        tickerX -= 7f
-        if (tickerX < -w) { tickerX += w; return true }
-        return false
     }
 
     private fun attach(ctx: Context, session: Int) {

@@ -149,24 +149,6 @@ fun SettingsScreen(
                     checked = fmLogos,
                     onCheckedChange = { fmLogos = it; com.jamal2367.urlradio.PlayerOptions.setFmLogosOnline(ctx, it) },
                 )
-                var fmAnim by remember { mutableStateOf(com.jamal2367.urlradio.PlayerOptions.fmAnimation) }
-                SettingsRow(
-                    title = "Visualizador en FM: animación",
-                    summary = when (fmAnim) {
-                        "ticker" -> "Letrero con la frecuencia y el nombre de la emisora"
-                        "eq" -> "Ecualizador suave (sin seguir el audio)"
-                        "wave" -> "Onda de ladrillos"
-                        "pulse" -> "Pulso desde el centro"
-                        else -> "Alterna entre todas. Toca para elegir una"
-                    },
-                    icon = R.drawable.ic_music_note_24dp,
-                    onClick = {
-                        val all = com.jamal2367.urlradio.PlayerOptions.fmAnimations
-                        fmAnim = all[(all.indexOf(fmAnim) + 1) % all.size]
-                        com.jamal2367.urlradio.PlayerOptions.setFmAnimation(ctx, fmAnim)
-                        com.jamal2367.urlradio.widget.VisualizerEngine.evaluate(ctx)
-                    },
-                )
                 var micOk by remember { mutableStateOf(com.jamal2367.urlradio.widget.VisualizerEngine.hasPermission(ctx)) }
                 val micLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
                     androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
