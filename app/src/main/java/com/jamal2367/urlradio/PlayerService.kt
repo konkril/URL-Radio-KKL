@@ -187,6 +187,8 @@ class PlayerService : MediaLibraryService() {
         recordingTimerHandler.removeCallbacks(recordingTimerRunnable)
         recorder.release()
         announceAudioSession(false)
+        // the widget must not keep showing "pause" for a player that is gone
+        try { RadioWidget.markStopped(applicationContext) } catch (_: Throwable) {}
         // player.removeAnalyticsListener(analyticsListener)
         player.removeListener(playerListener)
         player.release()

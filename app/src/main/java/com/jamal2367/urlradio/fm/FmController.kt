@@ -139,7 +139,10 @@ class FmController(private val context: Context) {
             val ok = try {
                 val data = bytes ?: fromUrl?.let { FmLogoFinder.download(it) }
                 val bmp = data?.let { shrink(it) }
-                if (bmp == null) false else {
+                if (bmp == null) {
+                    com.jamal2367.urlradio.log.AppLog.e(TAG, "could not set the logo by hand: the picture could not be read (${data?.size ?: 0} bytes)")
+                    false
+                } else {
                     val f = customLogoFile(khz)
                     f.parentFile?.mkdirs()
                     java.io.FileOutputStream(f).use { out -> bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
@@ -147,7 +150,7 @@ class FmController(private val context: Context) {
                     true
                 }
             } catch (e: Exception) {
-                com.jamal2367.urlradio.log.AppLog.e(TAG, "could not set the logo by hand", e)
+                com.jamal2367.urlradio.log.AppLog.e(TAG, "could not set the logo by hand: ${e.javaClass.simpleName}: ${e.message}")
                 false
             }
             android.os.Handler(android.os.Looper.getMainLooper()).post {

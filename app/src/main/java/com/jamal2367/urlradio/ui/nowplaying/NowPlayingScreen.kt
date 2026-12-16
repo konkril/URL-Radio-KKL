@@ -162,7 +162,7 @@ fun NowPlayingScreen(
                             android.widget.Toast.makeText(context, "Esta radio no tiene galería: usa la dirección de internet", android.widget.Toast.LENGTH_LONG).show()
                         }
                     }) { Text("Elegir una imagen del equipo", fontSize = 20.sp) }
-                    TextButton(onClick = { fmMenu = false; fmText = ""; fmAsk = "url" }) { Text("Imagen desde una dirección de internet", fontSize = 20.sp) }
+                    TextButton(onClick = { fmMenu = false; fmText = ""; fmAsk = "url" }) { Text("Imagen desde internet (dirección de la imagen o de la página)", fontSize = 20.sp) }
                     TextButton(onClick = { fmMenu = false; fm.resetCustom(freq) }) { Text("Volver al nombre y logo automáticos", fontSize = 20.sp) }
                 }
             },
@@ -173,13 +173,13 @@ fun NowPlayingScreen(
         val isName = fmAsk == "name"
         AlertDialog(
             onDismissRequest = { fmAsk = null },
-            title = { Text(if (isName) "Nombre de la emisora ($fmLabel)" else "Dirección de la imagen ($fmLabel)") },
+            title = { Text(if (isName) "Nombre de la emisora ($fmLabel)" else "Dirección de la imagen o de la página ($fmLabel)") },
             text = {
                 OutlinedTextField(
                     value = fmText,
                     onValueChange = { fmText = it },
                     singleLine = true,
-                    placeholder = { Text(if (isName) "Por ejemplo: La 91" else "https://...") },
+                    placeholder = { Text(if (isName) "Por ejemplo: La 91" else "la91fm.com  o  https://.../logo.jpg") },
                 )
             },
             confirmButton = {

@@ -24,6 +24,8 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.util.Log
 import android.widget.RemoteViews
 import androidx.core.net.toUri
@@ -41,6 +43,16 @@ import com.jamal2367.urlradio.helpers.PreferencesHelper
 
 @androidx.annotation.OptIn(UnstableApi::class)
 class RadioWidget : AppWidgetProvider() {
+
+    /* The source buttons arrive here (not at the service): the tap is logged and the widget changes at once */
+    override fun onReceive(context: Context, intent: Intent) {
+        if (intent.action == ACTION_PICK_SOURCE) {
+            val src = runCatching { Src.valueOf(intent.getStringExtra(EXTRA_SRC).orEmpty()) }.getOrNull()
+            if (src != null) pickSource(context, src)
+            return
+        }
+        super.onReceive(context, intent)
+    }
 
     /* The launcher asks for content: the widget was placed, resized, or the device restarted */
     override fun onUpdate(context: Context, appWidgetManager: AppWidgetManager, appWidgetIds: IntArray) {
@@ -90,7 +102,12 @@ class RadioWidget : AppWidgetProvider() {
         private const val REQUEST_SRC_LOCAL = 5005
         private const val REQUEST_SRC_URL = 5006
         private const val REQUEST_SRC_FM = 5007
-        private const val IMAGE_SIZE_PX = 700
+        // at most this many pixels per side: a widget update carries the bitmap, and the launcher has a memory limit for it
+        private const val IMAGE_SIZE_PX = 480
+        private const val CARD_SIZE_PX = 400
+        private const val ACTION_PICK_SOURCE = "com.jamal2367.urlradio.action.WIDGET_PICK_SOURCE"
+        private const val EXTRA_SRC = "src"
+        private const val REDRAW_DELAY_MS = 120L
 
         @Volatile
         private var state: WidgetState? = null
@@ -150,17 +167,59 @@ class RadioWidget : AppWidgetProvider() {
             refresh(context)
         }
 
-        /* Draws the widget again from what it knows (the FM frequency or the saved stations changed) */
+        /* A tap on Local / URL Radio: the widget changes at once, then the player is told */
+        private fun pickSource(context: Context, src: Src) {
+            com.jamal2367.urlradio.log.AppLog.d("Widget", "tap: $src")
+            setSource(context, src)
+            val action = when (src) {
+                Src.LOCAL -> Keys.ACTION_SOURCE_LOCAL
+                Src.URL -> Keys.ACTION_SOURCE_URL
+                Src.FM -> return
+            }
+            try {
+                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, PlayerService::class.java).setAction(action))
+            } catch (e: Throwable) {
+                com.jamal2367.urlradio.log.AppLog.e("Widget", "tap $src: the player could not be started: ${e.javaClass.simpleName}: ${e.message}")
+            }
+        }
+
+        /* The player stopped (the service was closed): the widget must offer play, not pause */
+        fun markStopped(context: Context) {
+            val s = state ?: return
+            if (!s.isPlaying) return
+            state = WidgetState(s.station, false, s.isLocal, s.songTitle, s.localTitle, s.localArtist, s.cover)
+            refresh(context)
+        }
+
+        private val handler = Handler(Looper.getMainLooper())
+        @Volatile private var redrawPending = false
+        @Volatile private var lastSignature = ""
+
+        /* Draws the widget again from what it knows (the FM frequency or the saved stations changed).
+           Several changes close together (the tuner repeats every frequency) make one drawing. */
         fun refresh(context: Context) {
+            if (redrawPending) return
+            redrawPending = true
+            val app = context.applicationContext
+            handler.postDelayed({
+                redrawPending = false
+                draw(app)
+            }, REDRAW_DELAY_MS)
+        }
+
+        private fun draw(context: Context) {
             // the visualizer follows the chosen source (FM reads the general output)
             try { VisualizerEngine.evaluate(context) } catch (_: Throwable) {}
             val manager: AppWidgetManager = AppWidgetManager.getInstance(context) ?: return
             val ids: IntArray = manager.getAppWidgetIds(ComponentName(context, RadioWidget::class.java))
             if (ids.isEmpty()) return
+            val t0 = System.currentTimeMillis()
             try {
                 manager.updateAppWidget(ids, buildViews(context, state ?: loadSavedState(context)))
+                val took = System.currentTimeMillis() - t0
+                if (took > 250) com.jamal2367.urlradio.log.AppLog.d("Widget", "drawing took $took ms")
             } catch (e: Throwable) {
-                com.jamal2367.urlradio.log.AppLog.e("Widget", "update failed", e)
+                com.jamal2367.urlradio.log.AppLog.e("Widget", "update failed: ${e.javaClass.simpleName}: ${e.message}", e)
             }
         }
 
@@ -169,9 +228,9 @@ class RadioWidget : AppWidgetProvider() {
             val collection = FileHelper.readCollection(context)
             val station: Station? = collection.stations.takeIf { it.isNotEmpty() }
                 ?.let { CollectionHelper.getStation(collection, PreferencesHelper.loadLastPlayedStationUuid()) }
-            val playing = PreferencesHelper.loadIsPlaying()
-            val title = if (playing) PreferencesHelper.loadMetadataHistory().lastOrNull().orEmpty() else ""
-            return WidgetState(station, playing, false, title, "", "", station?.let { loadLogo(context, it) })
+            // a restarted process plays nothing yet: the saved "playing" flag is from before it was closed,
+            // so the widget offers play (the service tells it as soon as something really plays)
+            return WidgetState(station, false, false, "", "", "", station?.let { loadLogo(context, it) })
         }
 
 
@@ -242,7 +301,7 @@ class RadioWidget : AppWidgetProvider() {
             // the cover is the background of the whole widget; without one the dark base shows
             val cover: Bitmap? = when (src) {
                 Src.FM -> fmInfo.logoUri.takeIf { it.isNotEmpty() }?.let { loadUri(context, it) }
-                    ?: com.jamal2367.urlradio.fm.FmLogoFinder.card(fmInfo.name, if (freq > 0) FmController.formatMhz(freq) else "", 500)
+                    ?: com.jamal2367.urlradio.fm.FmLogoFinder.card(fmInfo.name, if (freq > 0) FmController.formatMhz(freq) else "", CARD_SIZE_PX)
                 Src.LOCAL -> if (s.isLocal) s.cover else null
                 Src.URL -> if (!s.isLocal) s.cover else null
             }
@@ -290,8 +349,8 @@ class RadioWidget : AppWidgetProvider() {
             markSelected(context, views, R.id.widget_src_local, src == Src.LOCAL)
             markSelected(context, views, R.id.widget_src_url, src == Src.URL)
             markSelected(context, views, R.id.widget_src_fm, src == Src.FM)
-            views.setOnClickPendingIntent(R.id.widget_src_local, serviceIntent(context, Keys.ACTION_SOURCE_LOCAL, REQUEST_SRC_LOCAL, true))
-            views.setOnClickPendingIntent(R.id.widget_src_url, serviceIntent(context, Keys.ACTION_SOURCE_URL, REQUEST_SRC_URL, true))
+            views.setOnClickPendingIntent(R.id.widget_src_local, pickIntent(context, Src.LOCAL, REQUEST_SRC_LOCAL))
+            views.setOnClickPendingIntent(R.id.widget_src_url, pickIntent(context, Src.URL, REQUEST_SRC_URL))
             // FM needs an activity: it opens the vendor tuner, which a plain broadcast could not do from the background
             views.setOnClickPendingIntent(
                 R.id.widget_src_fm,
@@ -300,6 +359,11 @@ class RadioWidget : AppWidgetProvider() {
                     PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
                 )
             )
+            val signature = "$src|$title|${cover?.allocationByteCount ?: 0}|${s.isPlaying}"
+            if (signature != lastSignature) {
+                lastSignature = signature
+                com.jamal2367.urlradio.log.AppLog.d("Widget", "drawn: $src, '${title.take(40)}', picture ${cover?.let { "${it.width}x${it.height}" } ?: "none"}, ${if (active) "pause" else "play"} button")
+            }
             return views
         }
 
@@ -307,6 +371,13 @@ class RadioWidget : AppWidgetProvider() {
             views.setInt(id, "setBackgroundResource", if (selected) R.drawable.widget_src_on_dark else R.drawable.widget_src_off_dark)
             views.setTextColor(id, if (selected) 0xFF16171C.toInt() else 0xFFFFFFFF.toInt())
         }
+
+        private fun pickIntent(context: Context, src: Src, requestCode: Int): PendingIntent =
+            PendingIntent.getBroadcast(
+                context, requestCode,
+                Intent(context, RadioWidget::class.java).setAction(ACTION_PICK_SOURCE).putExtra(EXTRA_SRC, src.name),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT
+            )
 
         /* A command for PlayerService. A stopped service has to come up as a foreground service, which a tap on a widget may do. */
         private fun serviceIntent(context: Context, action: String, requestCode: Int, mayStart: Boolean): PendingIntent {

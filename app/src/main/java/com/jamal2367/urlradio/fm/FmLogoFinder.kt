@@ -49,12 +49,38 @@ object FmLogoFinder {
         "91.3" to "https://cdn-profiles.tunein.com/s13440/images/logog.jpg",   // La 91
     )
 
-    /** A picture from an address (used when the owner pastes one). Null when it is not an image. */
+    /**
+     * A picture from an address (used when the owner pastes one). The address may also be a web page:
+     * then the picture the page itself offers (og:image, twitter:image, touch icon) is taken. Null when there is none.
+     */
     fun download(url: String): ByteArray? {
         val u = url.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it" }
-        val bytes = get(u) ?: return null
-        return bytes.takeIf { widthOf(it) >= 16 }
+        val bytes = get(u) ?: throw java.io.IOException("the address answered with an error")
+        if (widthOf(bytes) >= 16) return bytes
+        // not a picture: a web page?
+        val html = String(bytes, 0, minOf(bytes.size, 400_000), Charsets.UTF_8)
+        val img = pageImage(html, u) ?: throw java.io.IOException("no picture found in that address")
+        val picture = get(img) ?: throw java.io.IOException("the page's picture did not download")
+        return picture.takeIf { widthOf(it) >= 16 } ?: throw java.io.IOException("the page's picture is not usable")
     }
+
+    private fun pageImage(html: String, base: String): String? {
+        val metas = Regex("<meta\\s[^>]*>", RegexOption.IGNORE_CASE).findAll(html).map { it.value }.toList()
+        fun content(tag: String) = Regex("content\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)
+        val wanted = listOf("og:image:secure_url", "og:image", "twitter:image", "twitter:image:src")
+        for (w in wanted) {
+            val tag = metas.firstOrNull { Regex("(property|name)\\s*=\\s*[\"']" + Regex.escape(w) + "[\"']", RegexOption.IGNORE_CASE).containsMatchIn(it) } ?: continue
+            content(tag)?.let { return resolve(base, it) }
+        }
+        val icon = Regex("<link\\s[^>]*rel\\s*=\\s*[\"'][^\"']*apple-touch-icon[^\"']*[\"'][^>]*>", RegexOption.IGNORE_CASE).find(html)?.value
+        icon?.let { tag ->
+            Regex("href\\s*=\\s*[\"']([^\"']+)[\"']", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)?.let { return resolve(base, it) }
+        }
+        return null
+    }
+
+    private fun resolve(base: String, ref: String): String =
+        try { java.net.URI(base).resolve(ref.trim().replace("&amp;", "&")).toString() } catch (e: Exception) { ref }
 
     /** [name] may be empty (frequency only); [mhz] is like "96.3". */
     fun find(name: String, mhz: String): Result {
@@ -74,10 +100,10 @@ object FmLogoFinder {
             try {
                 val list = searchTuneIn(name)
                 reachable = true
-                val ranked = list.sortedByDescending { score(it.first, name, mhz) }
-                val best = pickBest(ranked.filter { score(it.first, name, mhz) > 0 }.map { it.second })
+                val fits = list.filter { tuneInFits(it.first, name, mhz) }
+                val best = pickBest(fits.map { it.second })
                 if (best != null) {
-                    val title = ranked.firstOrNull { it.second == best.second }?.first
+                    val title = fits.firstOrNull { it.second == best.second }?.first
                     return Result(Found(best.first, null), true).also { com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "TuneIn: '$title'") }
                 }
             } catch (e: Exception) {
@@ -113,6 +139,19 @@ object FmLogoFinder {
     }
 
     /* ---- TuneIn ---- */
+
+    /*
+     * A TuneIn entry is taken only when it is surely this station: its text carries the frequency, or the whole
+     * name (as words). A short single word ("Salsa", "Digital") needs the frequency: there are many stations like that.
+     */
+    private fun tuneInFits(entry: String, name: String, mhz: String): Boolean {
+        val n = " " + norm(entry).replace(Regex("[^a-z0-9.]+"), " ") + " "
+        if (mhz.isNotEmpty() && Regex("(^|[^0-9])" + Regex.escape(mhz) + "([^0-9]|$)").containsMatchIn(n)) return true
+        val wanted = norm(name).replace(Regex("[^a-z0-9]+"), " ").trim()
+        if (wanted.isEmpty()) return false
+        val words = wanted.split(' ').size
+        return n.contains(" $wanted ") && (words >= 2 || wanted.length >= 7)
+    }
 
     // (station name, logo url): only Dominican entries; the bigger picture is tried before the small one
     private fun searchTuneIn(query: String): List<Pair<String, String>> {
