@@ -1,8 +1,8 @@
 /*
  * FmImagePicker.kt
- * The list of pictures the owner picks the logo of an FM frequency from. The pictures come from TuneIn,
- * Radio Browser and Wikipedia, with the station's name and place, the nearest to the car first (GPS).
- * The internet is used only while this list is open; the picture that is picked is kept on the unit.
+ * The pictures the owner picks the logo of an FM frequency from: the known ones, the radio directories and an
+ * image search, all in one grid; the words of the search can be changed. The internet is used only while this
+ * is open (small versions), and the picture that is picked is kept on the unit.
  *
  * This file is part of URL Radio
  * Licensed under the MIT-License
@@ -13,6 +13,7 @@ package com.jamal2367.urlradio.ui.nowplaying
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.widget.Toast
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
@@ -21,21 +22,24 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilledTonalButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -44,147 +48,141 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
 import com.jamal2367.urlradio.fm.FmController
 import com.jamal2367.urlradio.fm.FmLogoFinder
 import com.jamal2367.urlradio.fm.FmZone
+import com.jamal2367.urlradio.log.AppLog
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
 @Composable
-fun FmImagePicker(freqKhz: Int, stationName: String, onDismiss: () -> Unit) {
+fun FmImagePicker(freqKhz: Int, stationName: String, onMore: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val fm = remember { FmController.get(context) }
     val mhz = FmController.formatMhz(freqKhz)
 
-    // the GPS permission: asked once when the list opens; the list is made again after the answer
-    var gpsOk by remember { mutableStateOf(FmZone.hasPermission(context)) }
-    val gpsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
-        androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
-    ) { granted -> gpsOk = granted }
-    var asked by remember { mutableStateOf(false) }
-    LaunchedEffect(Unit) {
-        if (!gpsOk && !asked) {
-            asked = true
-            runCatching { gpsLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) }
-        }
-    }
+    // the words of the image search: the station's own at first, with the city the car is in
+    var words by remember { mutableStateOf(FmLogoFinder.webQuery(stationName, mhz, FmZone.nearestCity(context).name)) }
+    // null = the first list (known pictures, directories and the search); then what the owner asked for
+    var asked by remember { mutableStateOf<String?>(null) }
+    var google by remember { mutableStateOf(false) }
 
-    // what the sources offer (null while looking; failed = no source answered)
     var failed by remember { mutableStateOf(false) }
-    var zoneText by remember { mutableStateOf("") }
-    val list by produceState<List<FmLogoFinder.Candidate>?>(null, gpsOk, freqKhz) {
+    val list by produceState<List<FmLogoFinder.Candidate>?>(null, asked, freqKhz) {
         value = null
         failed = false
-        val spot = FmZone.current(context)
-        zoneText = if (spot.fromGps) "Cerca de tu posición (GPS)" else "Cerca de Santiago (sin GPS)"
-        com.jamal2367.urlradio.log.AppLog.d("FmPicker", "list for $mhz '$stationName': zone ${if (spot.fromGps) "GPS" else "Santiago"} " +
-            "%.4f, %.4f".format(spot.lat, spot.lon))
+        val query = asked
         value = try {
-            withContext(Dispatchers.IO) { FmLogoFinder.candidates(stationName, mhz, spot.lat, spot.lon) }
+            withContext(Dispatchers.IO) { FmLogoFinder.candidates(freqKhz, stationName, mhz, query) }
+        } catch (e: kotlinx.coroutines.CancellationException) {
+            throw e
         } catch (e: Exception) {
-            com.jamal2367.urlradio.log.AppLog.e("FmPicker", "no list: ${e.javaClass.simpleName}: ${e.message}")
+            AppLog.e("FmPicker", "no list: ${e.javaClass.simpleName}: ${e.message}")
             failed = true
             emptyList()
         }
     }
 
-    // the pictures already downloaded for the list: the one that is picked is saved from here, no second download
+    // the small pictures of the grid, as they were downloaded
     val bytesOf = remember { ConcurrentHashMap<String, ByteArray>() }
 
-    AlertDialog(
-        onDismissRequest = onDismiss,
-        title = { Text("Imagen de $mhz MHz") },
-        text = {
-            Column {
-                if (zoneText.isNotEmpty()) {
-                    Text(zoneText, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    fun use(url: String, small: ByteArray?) {
+        Toast.makeText(context, "Guardando la imagen…", Toast.LENGTH_SHORT).show()
+        fm.setCustomLogo(freqKhz, null, url, small) { ok ->
+            Toast.makeText(context, if (ok) "Imagen guardada" else "Esa imagen no se pudo bajar, prueba otra", Toast.LENGTH_SHORT).show()
+        }
+        onDismiss()
+    }
+
+    if (google) {
+        FmGoogleImages(words = words, onPicked = { use(it, null) }, onDismiss = { google = false })
+        return
+    }
+
+    Dialog(onDismissRequest = onDismiss, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Surface(
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxSize().padding(16.dp),
+        ) {
+            Column(Modifier.padding(16.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text(
+                        (if (stationName.isNotBlank()) "$stationName · " else "") + "$mhz MHz: toca la imagen que quieras",
+                        style = MaterialTheme.typography.titleLarge, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f),
+                    )
+                    TextButton(onClick = onMore) { Text("Más opciones", fontSize = 18.sp) }
+                    TextButton(onClick = onDismiss) { Text("Cerrar", fontSize = 18.sp) }
                 }
-                if (!gpsOk) {
-                    TextButton(onClick = { runCatching { gpsLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION) } }) {
-                        Text("Permitir el GPS para ordenar por cercanía", fontSize = 16.sp)
-                    }
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    OutlinedTextField(value = words, onValueChange = { words = it }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(onClick = { if (words.isNotBlank()) asked = words.trim() }) { Text("Buscar", fontSize = 18.sp) }
+                    FilledTonalButton(onClick = { google = true }) { Text("Google Imágenes", fontSize = 18.sp) }
                 }
-                Spacer(Modifier.size(6.dp))
+                Spacer(Modifier.height(10.dp))
                 val shown = list
                 when {
-                    shown == null -> Box(Modifier.fillMaxWidth().padding(24.dp), contentAlignment = Alignment.Center) {
-                        CircularProgressIndicator()
-                    }
+                    shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     shown.isEmpty() -> Text(
-                        if (failed) "No hay conexión a internet o ninguna fuente respondió." else "No se encontró ninguna imagen para esta frecuencia.",
-                        style = MaterialTheme.typography.bodyLarge,
+                        if (failed) "No hay conexión a internet." else "No salió ninguna imagen. Cambia las palabras o usa Google Imágenes.",
+                        style = MaterialTheme.typography.titleMedium,
                     )
-                    else -> LazyColumn(modifier = Modifier.heightIn(max = 360.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    else -> LazyVerticalGrid(
+                        columns = GridCells.Adaptive(150.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(10.dp),
+                        modifier = Modifier.fillMaxSize(),
+                    ) {
                         items(shown, key = { it.imageUrl }) { c ->
-                            CandidateRow(c, bytesOf) {
-                                val bytes = bytesOf[c.imageUrl]
-                                fm.setCustomLogo(freqKhz, bytes, if (bytes == null) c.imageUrl else null) { ok ->
-                                    android.widget.Toast.makeText(
-                                        context,
-                                        if (ok) "Imagen guardada" else "No se pudo usar esa imagen",
-                                        android.widget.Toast.LENGTH_SHORT,
-                                    ).show()
-                                }
-                                onDismiss()
-                            }
+                            CandidateCell(c, bytesOf) { use(c.imageUrl, bytesOf[c.thumbUrl]) }
                         }
                     }
                 }
             }
-        },
-        confirmButton = { TextButton(onClick = onDismiss) { Text("Cerrar") } },
-    )
+        }
+    }
 }
 
 @Composable
-private fun CandidateRow(c: FmLogoFinder.Candidate, bytesOf: ConcurrentHashMap<String, ByteArray>, onPick: () -> Unit) {
-    // the thumbnail is downloaded only when the row is shown
-    val bmp by produceState<Bitmap?>(null, c.imageUrl) {
+private fun CandidateCell(c: FmLogoFinder.Candidate, bytesOf: ConcurrentHashMap<String, ByteArray>, onPick: () -> Unit) {
+    var broken by remember(c.thumbUrl) { mutableStateOf(false) }
+    // downloaded only when the cell is shown
+    val bmp by produceState<Bitmap?>(null, c.thumbUrl) {
         value = withContext(Dispatchers.IO) {
-            val bytes = bytesOf[c.imageUrl] ?: FmLogoFinder.fetch(c.imageUrl)?.also { bytesOf[c.imageUrl] = it }
+            val bytes = bytesOf[c.thumbUrl] ?: FmLogoFinder.fetch(c.thumbUrl)?.also { bytesOf[c.thumbUrl] = it }
             bytes?.let {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(it, 0, it.size, o)
                 var sample = 1
-                while (o.outWidth / (sample * 2) >= 160) sample *= 2
+                while (o.outWidth / (sample * 2) >= 240) sample *= 2
                 BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
             }
         }
+        broken = value == null
     }
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(12.dp))
-            .clickable(onClick = onPick)
-            .padding(6.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
+    Column(Modifier.clip(RoundedCornerShape(12.dp)).clickable(enabled = !broken, onClick = onPick)) {
         Box(
-            modifier = Modifier
-                .size(72.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(MaterialTheme.colorScheme.surfaceVariant),
+            modifier = Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(12.dp))
+                .background(if (bmp != null) Color.White else MaterialTheme.colorScheme.surfaceVariant),
             contentAlignment = Alignment.Center,
         ) {
             val b = bmp
-            if (b != null) Image(bitmap = b.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.size(72.dp))
-        }
-        Spacer(Modifier.width(12.dp))
-        Column(Modifier.weight(1f)) {
-            Text(c.title, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
-            val where = buildString {
-                if (c.place.isNotBlank()) append(c.place)
-                c.distanceKm?.let { if (isNotEmpty()) append(" · "); append("a ${it.toInt()} km") }
+            when {
+                b != null -> Image(bitmap = b.asImageBitmap(), contentDescription = null, contentScale = ContentScale.Fit, modifier = Modifier.fillMaxSize())
+                broken -> Text("No disponible", style = MaterialTheme.typography.bodySmall)
+                else -> CircularProgressIndicator()
             }
-            if (where.isNotEmpty()) Text(where, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-            Text(c.source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
         }
+        Text(c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        Text(c.source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }

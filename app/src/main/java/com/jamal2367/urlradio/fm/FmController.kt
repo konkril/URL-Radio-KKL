@@ -78,6 +78,7 @@ class FmController(private val context: Context) {
                 "someone is playing music=${am.isMusicActive}, our player asked to play=${com.jamal2367.urlradio.widget.RadioWidget.ourPlayerActive()}")
         }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_FREQ_UPDATE), ContextCompat.RECEIVER_EXPORTED)
+        forgetOldMisses()
         // the station that was on last time: its logo may still be missing
         if (_freqKhz.value > 0) searchLogo(_freqKhz.value)
         prefetchKnownLogos()
@@ -127,7 +128,7 @@ class FmController(private val context: Context) {
         val name = if (custom != null) custom else FmStations.display(raw, khz)
         // the owner's own picture first, then the one found on the internet
         val file = customLogoFile(khz).takeIf { it.isFile && it.length() > 0 } ?: logoFile(khz)
-        return FmInfo(khz, name, if (file.isFile && file.length() > 0) android.net.Uri.fromFile(file).toString() else "")
+        return FmInfo(khz, name, if (file.isFile && file.length() > 0) android.net.Uri.fromFile(file).toString() + "?v=" + file.lastModified() else "")
     }
 
     /* ---- changes made by hand: they win over the table and the search ---- */
@@ -148,11 +149,14 @@ class FmController(private val context: Context) {
     }
 
     /** The owner's picture (from a file or from the internet), shrunk and stored. [done] runs on the main thread. */
-    fun setCustomLogo(khz: Int, bytes: ByteArray?, fromUrl: String?, done: (Boolean) -> Unit) {
+    fun setCustomLogo(khz: Int, bytes: ByteArray?, fromUrl: String?, spare: ByteArray? = null, done: (Boolean) -> Unit) {
         scope.launch {
             val ok = try {
-                val data = bytes ?: fromUrl?.let { FmLogoFinder.download(it) }
-                val bmp = data?.let { shrink(it) }
+                val data = bytes ?: fromUrl?.let { u ->
+                    // some sites refuse the big picture: then the small one of the list is used
+                    try { FmLogoFinder.download(u) } catch (e: Exception) { spare ?: throw e }
+                }
+                val bmp = data?.let { shrink(it) } ?: spare?.let { shrink(it) }
                 if (bmp == null) {
                     com.jamal2367.urlradio.log.AppLog.e(TAG, "could not set the logo by hand: the picture could not be read (${data?.size ?: 0} bytes)")
                     false
@@ -176,7 +180,7 @@ class FmController(private val context: Context) {
 
     /** Back to the automatic name and logo; the logo is looked for again. */
     fun resetCustom(khz: Int) {
-        prefs.edit().remove("custom_name_$khz").remove("auto_name_$khz").remove("tried_$khz").apply()
+        prefs.edit().remove("custom_name_$khz").remove("auto_name_$khz").remove("tried_$khz").remove("logo_ver_$khz").apply()
         customLogoFile(khz).delete()
         logoFile(khz).delete()
         com.jamal2367.urlradio.log.AppLog.d(TAG, "${formatMhz(khz)} back to automatic")
@@ -198,88 +202,147 @@ class FmController(private val context: Context) {
     /* Looks for the logo of the station being heard, unless there is one already or it was looked for a short while ago */
     private fun searchLogo(khz: Int) {
         searchJob?.cancel()
-        if (_info.value.freqKhz == khz && _info.value.logoUri.isNotEmpty()) return
+        if (!wantsLogo(khz)) return
         searchJob = scope.launch {
             delay(400)   // somebody turning the dial passes many frequencies
-            if (fetchLogo(khz) && _freqKhz.value == khz) {
+            if (fetchLogo(khz) == Fetch.NEW && _freqKhz.value == khz) {
                 _info.value = infoFor(khz)
                 com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
             }
         }
     }
 
-    /* Downloads and stores the logo of a frequency; true when there is a new one. Blocking: call from IO. */
-    private fun fetchLogo(khz: Int): Boolean {
-        if (!com.jamal2367.urlradio.PlayerOptions.fmLogosOnline) return false
-        val triedAt = prefs.getLong("tried_$khz", 0L)
-        if (System.currentTimeMillis() - triedAt < SEARCH_AGAIN_AFTER_MS) return false
-        val known = infoFor(khz)
-        if (known.logoUri.isNotEmpty()) return false
+    private enum class Fetch { NEW, NONE, OFFLINE, SKIPPED }
+
+    /* The logo known for this frequency has not been downloaded yet, or an older version picked a worse one */
+    private fun tableIsNewer(khz: Int): Boolean =
+        FmLogos.of(khz).isNotEmpty() && prefs.getInt("logo_ver_$khz", 0) < FmLogos.VERSION
+
+    /* Is there something to download for this frequency? The owner's own picture is never touched. */
+    private fun wantsLogo(khz: Int): Boolean {
+        if (khz <= 0 || customLogoFile(khz).let { it.isFile && it.length() > 0 }) return false
+        val has = logoFile(khz).let { it.isFile && it.length() > 0 }
+        return !has || tableIsNewer(khz)
+    }
+
+    /* Up to version 28 nearly every frequency was marked "the internet has none" because of a filter that was too
+       strict: those marks are erased once, so that the logos are looked for again. */
+    private fun forgetOldMisses() {
+        if (prefs.getInt("logos_version", 0) >= FmLogos.VERSION) return
+        val e = prefs.edit()
+        prefs.all.keys.filter { it.startsWith("tried_") }.forEach { e.remove(it) }
+        e.remove("prefetch_at").putInt("logos_version", FmLogos.VERSION).apply()
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "logos: a new table, the old misses are forgotten")
+    }
+
+    /* Two searches at the same time (the station being heard and the background round) would download twice */
+    private val fetchLock = Any()
+
+    /* Downloads and stores the logo of a frequency. Blocking: call from IO. */
+    private fun fetchLogo(khz: Int): Fetch = synchronized(fetchLock) { fetchLogoLocked(khz) }
+
+    private fun fetchLogoLocked(khz: Int): Fetch {
+        if (!com.jamal2367.urlradio.PlayerOptions.fmLogosOnline || !wantsLogo(khz)) return Fetch.SKIPPED
+        // 1) the table: the address is known, nothing is searched
+        if (tableIsNewer(khz)) {
+            try {
+                val bytes = FmLogoFinder.fromTable(khz)
+                prefs.edit().putInt("logo_ver_$khz", FmLogos.VERSION).apply()
+                if (bytes != null) return if (store(khz, bytes, null)) Fetch.NEW else Fetch.NONE
+            } catch (e: Exception) {
+                com.jamal2367.urlradio.log.AppLog.d(TAG, "logo of ${formatMhz(khz)}: no internet (${e.javaClass.simpleName})")
+                return Fetch.OFFLINE
+            }
+            // no address of the table works any more: an older logo stays, otherwise it is searched
+            if (!wantsLogo(khz)) return Fetch.NONE
+        }
+        // 2) the searches
+        if (System.currentTimeMillis() - prefs.getLong("tried_$khz", 0L) < SEARCH_AGAIN_AFTER_MS) return Fetch.SKIPPED
+        // the name to look for: the owner's, the table's, or the one an earlier search found
+        val searchName = prefs.getString("custom_name_$khz", null)?.takeIf { it.isNotBlank() }
+            ?: FmStations.nameFor(khz)
+            ?: prefs.getString("auto_name_$khz", null).orEmpty()
         val result = try {
-            // the name to look for: the owner's, the table's, or the one an earlier search found
-            val searchName = prefs.getString("custom_name_$khz", null)?.takeIf { it.isNotBlank() }
-                ?: FmStations.nameFor(khz)
-                ?: prefs.getString("auto_name_$khz", null).orEmpty()
             FmLogoFinder.find(searchName, formatMhz(khz))
         } catch (e: Exception) {
-            com.jamal2367.urlradio.log.AppLog.e(TAG, "logo search failed", e)
-            return false
+            com.jamal2367.urlradio.log.AppLog.e(TAG, "logo search failed: ${e.javaClass.simpleName}: ${e.message}")
+            return Fetch.OFFLINE
         }
         val found = result.found
         if (found == null) {
+            if (!result.reachable) return Fetch.OFFLINE
             // the internet answered and has nothing: do not ask again for a while
-            if (result.reachable) {
-                prefs.edit().putLong("tried_$khz", System.currentTimeMillis()).apply()
-                com.jamal2367.urlradio.log.AppLog.d(TAG, "no logo found for ${formatMhz(khz)}")
-            }
-            return false
+            prefs.edit().putLong("tried_$khz", System.currentTimeMillis()).apply()
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "no logo found for ${formatMhz(khz)}")
+            return Fetch.NONE
         }
-        return try {
-            val file = logoFile(khz)
-            file.parentFile?.mkdirs()
-            file.writeBytes(found.bytes)
-            found.stationName?.takeIf { it.isNotBlank() }?.let { prefs.edit().putString("auto_name_$khz", it.trim()).apply() }
-            com.jamal2367.urlradio.log.AppLog.d(TAG, "logo for ${formatMhz(khz)}: ${found.bytes.size} bytes")
-            true
-        } catch (e: Exception) {
-            com.jamal2367.urlradio.log.AppLog.e(TAG, "could not store the logo", e)
-            false
-        }
+        return if (store(khz, found.bytes, found.stationName)) Fetch.NEW else Fetch.NONE
+    }
+
+    private fun store(khz: Int, bytes: ByteArray, stationName: String?): Boolean = try {
+        val file = logoFile(khz)
+        file.parentFile?.mkdirs()
+        // written apart and then renamed: a power cut never leaves half a picture
+        val tmp = java.io.File(file.parentFile, "$khz.tmp")
+        tmp.writeBytes(bytes)
+        if (!tmp.renameTo(file)) { file.delete(); tmp.renameTo(file) }
+        stationName?.takeIf { it.isNotBlank() }?.let { prefs.edit().putString("auto_name_$khz", it.trim()).apply() }
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "logo for ${formatMhz(khz)}: ${bytes.size} bytes")
+        true
+    } catch (e: Exception) {
+        com.jamal2367.urlradio.log.AppLog.e(TAG, "could not store the logo", e)
+        false
     }
 
     /*
      * The stations of the local list get their logos in the background, so that tuning one finds it ready.
-     * To spend as little internet as possible: at most once a day, only the frequencies that have no logo yet
-     * (the logos are kept on the unit), and a small batch each time.
+     * The known ones are downloaded once, all of them; the others are searched in small batches, at most once a day.
+     * What is downloaded stays on the unit. Without internet the round waits and is not counted as done.
      */
     private fun prefetchKnownLogos() {
         if (!com.jamal2367.urlradio.PlayerOptions.fmLogosOnline) return
-        val last = prefs.getLong("prefetch_at", 0L)
-        if (System.currentTimeMillis() - last < PREFETCH_EVERY_MS) return
+        val pending = FmStations.all.keys.any { tableIsNewer(it) && wantsLogo(it) }
+        if (!pending && System.currentTimeMillis() - prefs.getLong("prefetch_at", 0L) < PREFETCH_EVERY_MS) return
         scope.launch {
-            delay(20_000)
-            prefs.edit().putLong("prefetch_at", System.currentTimeMillis()).apply()
-            var lookups = 0
+            delay(15_000)
+            var got = 0
+            var searches = 0
+            var waits = 0
             for (khz in FmStations.all.keys) {
-                if (infoFor(khz).logoUri.isNotEmpty()) continue
-                if (System.currentTimeMillis() - prefs.getLong("tried_$khz", 0L) < SEARCH_AGAIN_AFTER_MS) continue
-                if (lookups >= PREFETCH_BATCH) break
-                lookups++
-                try { fetchLogo(khz) } catch (e: Exception) { /* next one */ }
-                delay(2_000)
+                if (!wantsLogo(khz)) continue
+                val known = tableIsNewer(khz)
+                if (!known) {
+                    if (System.currentTimeMillis() - prefs.getLong("tried_$khz", 0L) < SEARCH_AGAIN_AFTER_MS) continue
+                    if (searches >= PREFETCH_BATCH) continue
+                    searches++
+                }
+                var r = fetchLogo(khz)
+                // the phone's hotspot often comes up some minutes after the car starts
+                while (r == Fetch.OFFLINE && waits < 10) {
+                    waits++
+                    delay(60_000)
+                    r = fetchLogo(khz)
+                }
+                if (r == Fetch.OFFLINE) {
+                    com.jamal2367.urlradio.log.AppLog.d(TAG, "logos: no internet, $got downloaded; the rest at the next start")
+                    return@launch
+                }
+                if (r == Fetch.NEW) {
+                    got++
+                    if (khz == _freqKhz.value) changed(khz)
+                }
+                delay(if (known) 400 else 2_000)
             }
-            com.jamal2367.urlradio.log.AppLog.d(TAG, "logos: $lookups looked up today")
-            if (_freqKhz.value > 0) {
-                _info.value = infoFor(_freqKhz.value)
-                com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
-            }
+            prefs.edit().putLong("prefetch_at", System.currentTimeMillis()).apply()
+            val missing = FmStations.all.keys.filter { infoFor(it).logoUri.isEmpty() }.joinToString { formatMhz(it) }
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "logos: $got downloaded, $searches searched; still without one: ${missing.ifEmpty { "none" }}")
         }
     }
 
     companion object {
         private const val TAG = "FmController"
-        // a frequency the internet had nothing for is not asked again for two weeks (the owner can pick a picture by hand)
-        private const val SEARCH_AGAIN_AFTER_MS = 14L * 24 * 60 * 60 * 1000
+        // a frequency the internet had nothing for is not asked again for a few days (the owner can pick a picture by hand)
+        private const val SEARCH_AGAIN_AFTER_MS = 5L * 24 * 60 * 60 * 1000
         private const val PREFETCH_EVERY_MS = 24L * 60 * 60 * 1000
         private const val PREFETCH_BATCH = 15
 
@@ -293,7 +356,7 @@ class FmController(private val context: Context) {
         const val ACTION_FREQ_UPDATE = "action.send.to.launcher.update.freq"
         const val EXTRA_FREQ = "com.android.radio.widget.freq_volue"
 
-        fun formatMhz(khz: Int): String = "%.1f".format(khz / 1000.0)
+        fun formatMhz(khz: Int): String = "%.1f".format(java.util.Locale.US, khz / 1000.0)
 
         // the tuner may send kHz (95900), 10 kHz units (9590), MHz as float/string (95.9) - normalise all
         private fun toKhz(v: Any): Int {

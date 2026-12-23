@@ -173,7 +173,7 @@ fun SettingsScreen(
                 }
                 SettingsRow(
                     title = "Emisoras FM: permiso de GPS",
-                    summary = if (gpsOk) "Concedido. La lista de imágenes pone primero las emisoras de tu zona" else "Para poner primero las imágenes de las emisoras de tu zona. Sin él se usa Santiago",
+                    summary = if (gpsOk) "Concedido. Fuera de Santiago, las imágenes se buscan con la ciudad donde estés" else "Opcional: fuera de Santiago, busca las imágenes con la ciudad donde estés",
                     icon = R.drawable.ic_search_24dp,
                     onClick = {
                         if (!gpsOk) gpsLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)

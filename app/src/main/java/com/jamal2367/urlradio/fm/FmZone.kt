@@ -76,6 +76,12 @@ object FmZone {
         return Spot(SANTIAGO.lat, SANTIAGO.lon, false)
     }
 
+    /** The city nearest to the car (Santiago when the position is not known). */
+    fun nearestCity(context: Context): City {
+        val spot = current(context)
+        return if (!spot.fromGps) SANTIAGO else CITIES.minByOrNull { km(spot.lat, spot.lon, it.lat, it.lon) } ?: SANTIAGO
+    }
+
     /** The city of the table that [text] names (accents and case do not matter), or null. */
     fun cityIn(text: String): City? {
         val t = plain(text)

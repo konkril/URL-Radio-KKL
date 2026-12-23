@@ -164,7 +164,7 @@ fun NowPlayingScreen(
             title = { Text("Radio FM · $fmLabel") },
             text = {
                 Column {
-                    TextButton(onClick = { fmMenu = false; fmPicker = true }) { Text("Buscar imágenes y elegir de una lista", fontSize = 20.sp) }
+                    TextButton(onClick = { fmMenu = false; fmPicker = true }) { Text("Buscar imágenes en internet", fontSize = 20.sp) }
                     TextButton(onClick = { fmMenu = false; fmText = fmInfo.name; fmAsk = "name" }) { Text("Cambiar el nombre", fontSize = 20.sp) }
                     TextButton(onClick = {
                         fmMenu = false
@@ -180,7 +180,11 @@ fun NowPlayingScreen(
         )
     }
     if (fmPicker && freq > 0) {
-        FmImagePicker(freqKhz = freq, stationName = fmInfo.name, onDismiss = { fmPicker = false })
+        FmImagePicker(
+            freqKhz = freq, stationName = fmInfo.name,
+            onMore = { fmPicker = false; fmMenu = true },
+            onDismiss = { fmPicker = false },
+        )
     }
     if (fmAsk != null && freq > 0) {
         val isName = fmAsk == "name"
@@ -208,8 +212,8 @@ fun NowPlayingScreen(
                         if (t.startsWith("content://") || t.startsWith("file://")) {
                             // an address of a file of the unit (as the gallery gives it), not of the internet
                             val bytes = runCatching { context.contentResolver.openInputStream(android.net.Uri.parse(t))?.use { it.readBytes() } }.getOrNull()
-                            fm.setCustomLogo(freq, bytes, null, done)
-                        } else fm.setCustomLogo(freq, null, t, done)
+                            fm.setCustomLogo(freq, bytes, null, done = done)
+                        } else fm.setCustomLogo(freq, null, t, done = done)
                     }
                 }) { Text("Guardar") }
             },
@@ -299,11 +303,11 @@ fun NowPlayingScreen(
                 // the station is changed on the real radio; this only shows it
                 Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
-                    if (freq > 0) FilledTonalButton(onClick = { fmMenu = true }) { Text("Cambiar imagen") }
+                    if (freq > 0) FilledTonalButton(onClick = { fmPicker = true }) { Text("Cambiar imagen") }
                 }
                 if (freq > 0) {
                     Spacer(Modifier.height(6.dp))
-                    Text("También puedes mantener pulsada la imagen o el nombre", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("Mantén pulsado el nombre para cambiarlo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {

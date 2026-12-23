@@ -681,6 +681,10 @@ class PlayerService : MediaLibraryService() {
         updateWidgets()
     }
 
+    private fun isBreakNotice(title: String): Boolean =
+        title.contains("station will continue", ignoreCase = true) || title.contains("after this break", ignoreCase = true) ||
+            title.contains("after these messages", ignoreCase = true)
+
     /* Updates metadata */
     private fun updateMetadata(metadata: String = String()) {
         /*
@@ -693,7 +697,8 @@ class PlayerService : MediaLibraryService() {
         // an empty title in the middle of a song (a call, a reconnection, a blank between songs) does not
         // erase the song, its cover or the line on screen: it is ignored for a while on the same station
         val playingId: String? = if (this::player.isInitialized) player.currentMediaItem?.mediaId else null
-        val clean: String = metadata.trim()
+        // what 181.fm and others write while the advertisements play is no song: it counts as "no title"
+        val clean: String = metadata.trim().let { if (isBreakNotice(it)) "" else it }
         val now = SystemClock.elapsedRealtime()
         if (clean.isEmpty() && playingId != null && playingId == lastRealTitleMediaId &&
             now - lastRealTitleAt < EMPTY_TITLE_KEEP_MS) {
@@ -714,8 +719,8 @@ class PlayerService : MediaLibraryService() {
         }
         // append metadata to metadata history
         metadataHistory.add(metadataString)
-        com.jamal2367.urlradio.log.AppLog.d("Meta", "title: '${metadata.trim()}'")
-        if (this::player.isInitialized) requestRadioCover(metadata.trim())
+        com.jamal2367.urlradio.log.AppLog.d("Meta", "title: '$clean'")
+        if (this::player.isInitialized) requestRadioCover(clean)
         // trim metadata list
         if (metadataHistory.size > Keys.DEFAULT_SIZE_OF_METADATA_HISTORY) {
             metadataHistory.removeAt(0)

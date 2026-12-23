@@ -92,7 +92,7 @@ object FmStations {
      * that is cut off when it is this very frequency, because the frequency is written once, apart.
      */
     fun display(name: String, freqKhz: Int): String {
-        val mhz = "%.1f".format(freqKhz / 1000.0)
+        val mhz = "%.1f".format(java.util.Locale.US, freqKhz / 1000.0)
         val cut = name.replace(Regex("[\\s\\-]*" + Regex.escape(mhz) + "(\\s*(FM|MHz))?\\s*$", RegexOption.IGNORE_CASE), "").trim()
         return cut.ifEmpty { name.trim() }
     }
