@@ -86,7 +86,6 @@ import kotlinx.coroutines.delay
 import com.jamal2367.urlradio.R
 import com.jamal2367.urlradio.core.Station
 import com.jamal2367.urlradio.playback.PlaybackUiState
-import com.jamal2367.urlradio.recording.RecordingFormat
 import androidx.media3.common.MediaItem
 import com.jamal2367.urlradio.ui.music.LocalMusicScreen
 import com.jamal2367.urlradio.ui.player.PlayerPane
@@ -123,8 +122,6 @@ data class AppState(
     val themeSelection: String,
     val themeLabel: String,
     val largeBuffer: Boolean,
-    val recordingFormat: RecordingFormat,
-    val recordingBitrate: Int,
     val stationSearchEnabled: Boolean,
 )
 
@@ -146,9 +143,6 @@ data class AppActions(
     val onShare: (Station) -> Unit,
     val onStartSleepTimer: (Long) -> Unit,
     val onCancelSleepTimer: () -> Unit,
-    /** Starts recording; with a duration greater than zero it stops on its own after that long. */
-    val onStartRecording: (Long) -> Unit,
-    val onStopRecording: () -> Unit,
     val settings: SettingsCallbacks,
     /** Local music: play a queue from an index, play/pause, next, previous. */
     val onPlayLocal: (List<MediaItem>, Int) -> Unit = { _, _ -> },
@@ -184,7 +178,6 @@ fun UrlRadioApp(
     var playerActivity by remember { mutableIntStateOf(0) }
     var metadataIndex by remember { mutableIntStateOf(-1) }
     var showSleepTimerPicker by remember { mutableStateOf(false) }
-    var showRecordingTimerPicker by remember { mutableStateOf(false) }
     var pendingDelete by remember { mutableStateOf<Station?>(null) }
 
     // Metadata carousel index follows the newest entry unless the user paged away.
@@ -279,8 +272,6 @@ fun UrlRadioApp(
                 themeSelection = state.themeSelection,
                 themeLabel = state.themeLabel,
                 largeBuffer = state.largeBuffer,
-                recordingFormat = state.recordingFormat,
-                recordingBitrate = state.recordingBitrate,
                 stationSearchEnabled = state.stationSearchEnabled,
                 editStations = state.editStationsEnabled,
                 editStreamUris = state.editStreamUrisEnabled,
@@ -340,9 +331,6 @@ fun UrlRadioApp(
                                 onShare = { actions.onShare(state.currentStation) },
                                 onStartSleepTimer = { showSleepTimerPicker = true },
                                 onCancelSleepTimer = actions.onCancelSleepTimer,
-                                onStartRecording = { actions.onStartRecording(0L) },
-                                onStartRecordingWithTimer = { showRecordingTimerPicker = true },
-                                onStopRecording = actions.onStopRecording,
                                 modifier = Modifier.padding(top = padding.calculateTopPadding()),
                             )
                         }
@@ -442,9 +430,6 @@ fun UrlRadioApp(
                             onShare = { actions.onShare(state.currentStation) },
                             onStartSleepTimer = { showSleepTimerPicker = true },
                             onCancelSleepTimer = actions.onCancelSleepTimer,
-                                onStartRecording = { actions.onStartRecording(0L) },
-                                onStartRecordingWithTimer = { showRecordingTimerPicker = true },
-                                onStopRecording = actions.onStopRecording,
                         )
                     }
                 }
@@ -468,19 +453,6 @@ fun UrlRadioApp(
                 showSleepTimerPicker = false
             },
             onDismiss = { showSleepTimerPicker = false },
-        )
-    }
-
-    if (showRecordingTimerPicker) {
-        TimerPicker(
-            title = stringResource(R.string.descr_expanded_player_recording_timer_button),
-            initialMinute = 30,
-            onConfirm = { millis ->
-                // 00:00 means no timer: the picker adds a second to every value, see TimerPicker
-                actions.onStartRecording(if (millis > 1000L) millis else 0L)
-                showRecordingTimerPicker = false
-            },
-            onDismiss = { showRecordingTimerPicker = false },
         )
     }
 
@@ -802,7 +774,7 @@ private fun SleepTimerPicker(onConfirm: (Long) -> Unit, onDismiss: () -> Unit) {
     )
 }
 
-/* Asks for a duration in hours and minutes - used by the sleep timer and the recording timer. */
+/* Asks for a duration in hours and minutes - used by the sleep timer. */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun TimerPicker(

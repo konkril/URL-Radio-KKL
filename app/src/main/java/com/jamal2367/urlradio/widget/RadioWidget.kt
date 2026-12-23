@@ -128,6 +128,18 @@ class RadioWidget : AppWidgetProvider() {
             refresh(context)
         }
 
+        /* True while our own player is asked to play (buffering and reconnecting included) */
+        fun ourPlayerActive(): Boolean = state?.isPlaying == true
+
+        /* The head unit's tuner announced a frequency. If our player is silent, the radio has the sound:
+           the source becomes FM (also after the car was switched off with the FM playing). */
+        fun tunerAnnounced(context: Context) {
+            if (ourPlayerActive()) return
+            if (source(context) == Src.FM) return
+            com.jamal2367.urlradio.log.AppLog.d("Widget", "the tuner announced a frequency while our player is silent: source is FM")
+            setSource(context, Src.FM)
+        }
+
         fun lastLocalId(context: Context): String = prefs(context).getString(KEY_LAST_LOCAL, "").orEmpty()
 
         private fun prefs(context: Context) = context.getSharedPreferences(PREFS, Context.MODE_PRIVATE)

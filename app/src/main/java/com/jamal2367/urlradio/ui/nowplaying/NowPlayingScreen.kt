@@ -93,11 +93,19 @@ fun NowPlayingScreen(
     val fmInfo by fm.info.collectAsState()
     val freq = fmInfo.freqKhz
 
+    // every announcement of the tuner makes the source be read again
+    val tunerSeen by fm.tunerSeen.collectAsState()
+    val savedSource = remember(tunerSeen, playback.isPlaying, playback.isBuffering, playback.stationUuid) { com.jamal2367.urlradio.widget.RadioWidget.source(context) }
     val playingSource = when {
+        (playback.isPlaying || playback.isBuffering) && playback.stationUuid.startsWith(Keys.LOCAL_MEDIA_PREFIX) -> Source.Local
+        (playback.isPlaying || playback.isBuffering) && playback.stationUuid.isNotEmpty() -> Source.Url
+        // our player is silent and the last thing was the radio: the tuner has the sound
+        // (a station stays loaded in the player after a restart, which used to show URL Radio)
+        savedSource == com.jamal2367.urlradio.widget.RadioWidget.Src.FM -> Source.Fm
         playback.stationUuid.startsWith(Keys.LOCAL_MEDIA_PREFIX) -> Source.Local
         playback.stationUuid.isNotEmpty() -> Source.Url
         // nothing loaded yet: the source that was used last
-        else -> when (com.jamal2367.urlradio.widget.RadioWidget.source(context)) {
+        else -> when (savedSource) {
             com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL -> Source.Local
             com.jamal2367.urlradio.widget.RadioWidget.Src.FM -> Source.Fm
             else -> Source.Url
@@ -136,6 +144,7 @@ fun NowPlayingScreen(
 
     // ---- FM: name and picture changed by hand (long press on the picture or the name) ----
     var fmMenu by remember { mutableStateOf(false) }
+    var fmPicker by remember { mutableStateOf(false) }   // the list of pictures from the internet
     var fmAsk by remember { mutableStateOf<String?>(null) }   // "name" or "url"
     var fmText by remember { mutableStateOf("") }
     val pickImage = androidx.activity.compose.rememberLauncherForActivityResult(
@@ -155,6 +164,7 @@ fun NowPlayingScreen(
             title = { Text("Radio FM · $fmLabel") },
             text = {
                 Column {
+                    TextButton(onClick = { fmMenu = false; fmPicker = true }) { Text("Buscar imágenes y elegir de una lista", fontSize = 20.sp) }
                     TextButton(onClick = { fmMenu = false; fmText = fmInfo.name; fmAsk = "name" }) { Text("Cambiar el nombre", fontSize = 20.sp) }
                     TextButton(onClick = {
                         fmMenu = false
@@ -168,6 +178,9 @@ fun NowPlayingScreen(
             },
             confirmButton = { TextButton(onClick = { fmMenu = false }) { Text("Cerrar") } },
         )
+    }
+    if (fmPicker && freq > 0) {
+        FmImagePicker(freqKhz = freq, stationName = fmInfo.name, onDismiss = { fmPicker = false })
     }
     if (fmAsk != null && freq > 0) {
         val isName = fmAsk == "name"
@@ -187,8 +200,16 @@ fun NowPlayingScreen(
                     val text = fmText
                     fmAsk = null
                     if (isName) fm.setCustomName(freq, text)
-                    else if (text.isNotBlank()) fm.setCustomLogo(freq, null, text) { ok ->
-                        android.widget.Toast.makeText(context, if (ok) "Imagen guardada" else "No se pudo bajar esa imagen", android.widget.Toast.LENGTH_SHORT).show()
+                    else if (text.isNotBlank()) {
+                        val t = text.trim()
+                        val done: (Boolean) -> Unit = { ok ->
+                            android.widget.Toast.makeText(context, if (ok) "Imagen guardada" else "No se pudo bajar esa imagen", android.widget.Toast.LENGTH_SHORT).show()
+                        }
+                        if (t.startsWith("content://") || t.startsWith("file://")) {
+                            // an address of a file of the unit (as the gallery gives it), not of the internet
+                            val bytes = runCatching { context.contentResolver.openInputStream(android.net.Uri.parse(t))?.use { it.readBytes() } }.getOrNull()
+                            fm.setCustomLogo(freq, bytes, null, done)
+                        } else fm.setCustomLogo(freq, null, t, done)
                     }
                 }) { Text("Guardar") }
             },
@@ -276,10 +297,13 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(20.dp))
             if (source == Source.Fm) {
                 // the station is changed on the real radio; this only shows it
-                FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
+                    if (freq > 0) FilledTonalButton(onClick = { fmMenu = true }) { Text("Cambiar imagen") }
+                }
                 if (freq > 0) {
                     Spacer(Modifier.height(6.dp))
-                    Text("Mantén pulsada la imagen o el nombre para cambiarlos", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("También puedes mantener pulsada la imagen o el nombre", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }
             } else {
                 Row(horizontalArrangement = Arrangement.spacedBy(24.dp), verticalAlignment = Alignment.CenterVertically) {

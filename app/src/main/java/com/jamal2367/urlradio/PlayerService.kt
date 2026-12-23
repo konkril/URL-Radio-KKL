@@ -42,12 +42,8 @@ import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.analytics.AnalyticsListener
-import androidx.media3.exoplayer.audio.AudioSink
-import androidx.media3.exoplayer.audio.DefaultAudioSink
-import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.exoplayer.upstream.DefaultAllocator
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
@@ -73,7 +69,6 @@ import com.jamal2367.urlradio.helpers.CollectionChanges
 import com.jamal2367.urlradio.helpers.CollectionHelper
 import com.jamal2367.urlradio.helpers.FileHelper
 import com.jamal2367.urlradio.helpers.PreferencesHelper
-import com.jamal2367.urlradio.recording.StreamRecorder
 import com.jamal2367.urlradio.widget.requestTileUpdate
 import com.jamal2367.urlradio.widget.RadioTileState
 import com.jamal2367.urlradio.widget.RadioWidget
@@ -135,11 +130,6 @@ class PlayerService : MediaLibraryService() {
     private var playLastStation: Boolean = false
     private var chip: String? = null // the tag tab (or voice tag) the station was played from
     private var manuallyCancelledSleepTimer = false
-    private lateinit var recorder: StreamRecorder
-    // set while a recording runs with a timer: when it ends (SystemClock.elapsedRealtime)
-    private var recordingEndsAt: Long = 0L
-    private val recordingTimerHandler = Handler(Looper.getMainLooper())
-    private val recordingTimerRunnable = Runnable { stopRecording() }
 
     // reconnect after the network drops (hotspot / mobile data switching): see scheduleReconnect()
     private var reconnectJob: Job? = null
@@ -151,8 +141,6 @@ class PlayerService : MediaLibraryService() {
         super.onCreate()
         // load collection
         collection = FileHelper.readCollection(this)
-        // the recorder has to exist before the player, whose audio chain feeds it
-        recorder = StreamRecorder(this, recorderListener)
         // start listening for collection changes made elsewhere in the app
         observeCollectionChanges()
         // initialize player and session
@@ -183,9 +171,6 @@ class PlayerService : MediaLibraryService() {
         unregisterNetworkCallback()
         // stop listening for collection changes
         serviceScope.cancel()
-        // saves a recording that is still running
-        recordingTimerHandler.removeCallbacks(recordingTimerRunnable)
-        recorder.release()
         announceAudioSession(false)
         // the widget must not keep showing "pause" for a player that is gone
         try { RadioWidget.markStopped(applicationContext) } catch (_: Throwable) {}
@@ -313,8 +298,11 @@ class PlayerService : MediaLibraryService() {
             ?: collection.stations.takeIf { it.isNotEmpty() }?.let { CollectionHelper.getStation(collection, mediaId) }
         // "On" from the moment playback is asked for, buffering included - the same the play
         // button in the app shows. Waiting for actual sound left widget and tile lagging behind.
-        val isActive: Boolean = player.playWhenReady &&
-            player.playbackState != Player.STATE_IDLE && player.playbackState != Player.STATE_ENDED
+        // A dropped connection that is being re-established (reconnectJob) keeps the button on
+        // "pause": the stream comes back by itself, so it is not a stop.
+        val reconnecting: Boolean = reconnectJob?.isActive == true
+        val isActive: Boolean = player.playWhenReady && player.playbackState != Player.STATE_ENDED &&
+            (player.playbackState != Player.STATE_IDLE || reconnecting)
         val item = player.currentMediaItem
         val md = item?.mediaMetadata
         RadioWidget.update(
@@ -356,7 +344,7 @@ class PlayerService : MediaLibraryService() {
 
     /* Initializes the ExoPlayer */
     private fun initializePlayer() {
-        val exoPlayer: ExoPlayer = ExoPlayer.Builder(this, RecordingRenderersFactory()).apply {
+        val exoPlayer: ExoPlayer = ExoPlayer.Builder(this).apply {
             setAudioAttributes(AudioAttributes.DEFAULT, true)
             setHandleAudioBecomingNoisy(true)
             setLoadControl(createDefaultLoadControl(bufferSizeMultiplier))
@@ -520,98 +508,6 @@ class PlayerService : MediaLibraryService() {
     fun manuallyCancelSleepTimer() {
         manuallyCancelledSleepTimer = true
         cancelSleepTimer()
-    }
-
-
-    /*
-     * Starts recording the station that is playing. With a duration greater than zero the
-     * recording stops on its own once that much time has passed.
-     */
-    private fun startRecording(durationMillis: Long = 0L) {
-        if (recorder.isRecording || !player.playWhenReady) return
-        val stationName: String = player.currentMediaItem?.mediaMetadata?.artist?.toString().orEmpty()
-        recorder.start(
-            stationName = stationName,
-            format = PreferencesHelper.loadRecordingFormat(),
-            bitrateKbps = PreferencesHelper.loadRecordingBitrate(),
-        )
-        if (durationMillis > 0L) {
-            recordingEndsAt = SystemClock.elapsedRealtime() + durationMillis
-            recordingTimerHandler.postDelayed(recordingTimerRunnable, durationMillis)
-        }
-        broadcastRecordingState()
-    }
-
-
-    /* Stops a running recording - what was recorded so far is saved */
-    private fun stopRecording() {
-        recordingTimerHandler.removeCallbacks(recordingTimerRunnable)
-        recordingEndsAt = 0L
-        if (!recorder.isRecording) return
-        recorder.stop()
-        broadcastRecordingState()
-    }
-
-
-    /* The recording state as handed to controllers */
-    private fun recordingStateBundle(): Bundle = Bundle().apply {
-        val remaining: Long = if (recorder.isRecording && recordingEndsAt > 0L) {
-            (recordingEndsAt - SystemClock.elapsedRealtime()).coerceAtLeast(0L)
-        } else {
-            0L
-        }
-        putBoolean(Keys.EXTRA_RECORDING_ACTIVE, recorder.isRecording)
-        putLong(Keys.EXTRA_RECORDING_ELAPSED, recorder.elapsedMillis)
-        putLong(Keys.EXTRA_RECORDING_REMAINING, remaining)
-    }
-
-
-    /* Pushes the recording state - plus an optional event - to every connected controller */
-    private fun broadcastRecordingState(savedFile: String? = null, failed: Boolean = false) {
-        if (!this::mediaLibrarySession.isInitialized) return
-        val extras: Bundle = recordingStateBundle().apply {
-            savedFile?.let { putString(Keys.EXTRA_RECORDING_SAVED_FILE, it) }
-            putBoolean(Keys.EXTRA_RECORDING_FAILED, failed)
-        }
-        mediaLibrarySession.broadcastCustomCommand(
-            SessionCommand(Keys.CMD_RECORDING_UPDATED, Bundle.EMPTY),
-            extras
-        )
-    }
-
-
-    /* Hears back from the recorder - main thread */
-    private val recorderListener = object : StreamRecorder.Listener {
-        override fun onRecordingSaved(fileName: String) {
-            broadcastRecordingState(savedFile = fileName)
-        }
-
-        override fun onRecordingFailed() {
-            // the recorder has stopped itself - a timer has nothing left to stop
-            if (!recorder.isRecording) {
-                recordingTimerHandler.removeCallbacks(recordingTimerRunnable)
-                recordingEndsAt = 0L
-            }
-            broadcastRecordingState(failed = true)
-        }
-    }
-
-
-    /*
-     * Builds the player's renderers with a TeeAudioProcessor in the audio chain: it hands the
-     * decoded audio to the recorder on its way to the speaker. Without a running recording
-     * the recorder ignores it, so playback is unaffected.
-     */
-    private inner class RecordingRenderersFactory : DefaultRenderersFactory(this@PlayerService) {
-        override fun buildAudioSink(
-            context: Context,
-            enableFloatOutput: Boolean,
-            enableAudioOutputPlaybackParams: Boolean
-        ): AudioSink {
-            return DefaultAudioSink.Builder(context)
-                .setAudioProcessors(arrayOf(TeeAudioProcessor(recorder)))
-                .build()
-        }
     }
 
 
@@ -943,10 +839,6 @@ class PlayerService : MediaLibraryService() {
             builder.add(SessionCommand(Keys.CMD_REQUEST_METADATA_HISTORY, Bundle.EMPTY))
             builder.add(SessionCommand(Keys.CMD_METADATA_UPDATED, Bundle.EMPTY))
             builder.add(SessionCommand(Keys.CMD_PLAY_STREAM, Bundle.EMPTY))
-            builder.add(SessionCommand(Keys.CMD_START_RECORDING, Bundle.EMPTY))
-            builder.add(SessionCommand(Keys.CMD_STOP_RECORDING, Bundle.EMPTY))
-            builder.add(SessionCommand(Keys.CMD_REQUEST_RECORDING_STATE, Bundle.EMPTY))
-            builder.add(SessionCommand(Keys.CMD_RECORDING_UPDATED, Bundle.EMPTY))
             // A radio has no queue: Android Auto and the system (whose commands the media
             // notification controller sets) get no GET_TIMELINE, so no queue button. The app's
             // own screen keeps it, since it needs the current station to show and pause it.
@@ -1015,17 +907,6 @@ class PlayerService : MediaLibraryService() {
                 }
                 Keys.CMD_CANCEL_SLEEP_TIMER -> {
                     manuallyCancelSleepTimer()
-                }
-                Keys.CMD_START_RECORDING -> {
-                    startRecording(args.getLong(Keys.EXTRA_RECORDING_DURATION, 0L))
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, recordingStateBundle()))
-                }
-                Keys.CMD_STOP_RECORDING -> {
-                    stopRecording()
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, recordingStateBundle()))
-                }
-                Keys.CMD_REQUEST_RECORDING_STATE -> {
-                    return Futures.immediateFuture(SessionResult(SessionResult.RESULT_SUCCESS, recordingStateBundle()))
                 }
                 Keys.CMD_PLAY_STREAM -> {
                     // plays a stream address that is not part of the collection - used by the
@@ -1182,9 +1063,6 @@ class PlayerService : MediaLibraryService() {
             // widget and tile follow the request right away, not only once sound comes
             updateWidgets()
             if (!playWhenReady) {
-                // paused by the user, the system or the end of the stream: the recording ends
-                // here. A mere rebuffer does not change playWhenReady and keeps it running.
-                stopRecording()
                 when (reason) {
                     Player.PLAY_WHEN_READY_CHANGE_REASON_END_OF_MEDIA_ITEM -> {
                         // playback reached end: stop / end playback
@@ -1211,10 +1089,6 @@ class PlayerService : MediaLibraryService() {
             if (playbackState == Player.STATE_READY && recentlyDropped()) reapplyCoverAfterDrop()
             previousPlaybackState = playbackState
             updateWidgets()
-            // stopped (also by the sleep timer), failed or ended
-            if (playbackState == Player.STATE_IDLE || playbackState == Player.STATE_ENDED) {
-                stopRecording()
-            }
             // the music ran out: start over with a new random order
             if (playbackState == Player.STATE_ENDED && player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) == true) {
                 loadLocalShuffled(null)
@@ -1236,8 +1110,6 @@ class PlayerService : MediaLibraryService() {
             if (reason == Player.MEDIA_ITEM_TRANSITION_REASON_PLAYLIST_CHANGED && mediaItem?.mediaId == baseItem?.mediaId) return
             // a new station or track: buffering that follows is not a dropped connection
             lastItemChangeAt = SystemClock.elapsedRealtime()
-            // a recording belongs to one station
-            stopRecording()
             onItemForCover(mediaItem)
         }
 
@@ -1314,14 +1186,20 @@ class PlayerService : MediaLibraryService() {
         reconnectJob?.cancel()
         reconnectJob = serviceScope.launch {
             var attempt = 0
-            while (attempt < 60 && player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
-                delay(5000L)
-                if (!player.playWhenReady || player.playbackState != Player.STATE_IDLE) break
-                Log.d(tag, "Reconnecting, attempt ${attempt + 1}")
-                com.jamal2367.urlradio.log.AppLog.d("Stream", "reconnecting, attempt ${attempt + 1}")
-                lastDropAt = SystemClock.elapsedRealtime()
-                player.prepare()
-                attempt++
+            try {
+                updateWidgets()
+                while (attempt < 60 && player.playWhenReady && player.playbackState == Player.STATE_IDLE) {
+                    delay(5000L)
+                    if (!player.playWhenReady || player.playbackState != Player.STATE_IDLE) break
+                    Log.d(tag, "Reconnecting, attempt ${attempt + 1}")
+                    com.jamal2367.urlradio.log.AppLog.d("Stream", "reconnecting, attempt ${attempt + 1}")
+                    lastDropAt = SystemClock.elapsedRealtime()
+                    player.prepare()
+                    attempt++
+                }
+            } finally {
+                // the job is over (back online, paused or given up): widget and tile show the truth
+                serviceScope.launch { updateWidgets() }
             }
         }
     }

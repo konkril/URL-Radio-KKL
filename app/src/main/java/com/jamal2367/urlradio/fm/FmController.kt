@@ -45,6 +45,10 @@ class FmController(private val context: Context) {
     /** Frequency, station name and logo of what the tuner plays. */
     val info: StateFlow<FmInfo> = _info.asStateFlow()
 
+    private val _tunerSeen = MutableStateFlow(0L)
+    /** Counts the announcements of the tuner: the screen reads the source again whenever it grows. */
+    val tunerSeen: StateFlow<Long> = _tunerSeen.asStateFlow()
+
     private val receiver = object : BroadcastReceiver() {
         override fun onReceive(c: Context?, intent: Intent?) {
             val extras = intent?.extras ?: return
@@ -53,7 +57,11 @@ class FmController(private val context: Context) {
             val raw = extras.get("freq") ?: extras.get(EXTRA_FREQ) ?: return
             // it announces 96299 and then 96300 for the same station: round to the 100 kHz grid
             val khz = (toKhz(raw) + 50) / 100 * 100
-            if (khz in 60_000..110_000) setFreq(khz)
+            if (khz in 60_000..110_000) {
+                setFreq(khz)
+                com.jamal2367.urlradio.widget.RadioWidget.tunerAnnounced(context)
+                _tunerSeen.value = _tunerSeen.value + 1
+            }
         }
     }
 
@@ -63,6 +71,12 @@ class FmController(private val context: Context) {
         if (registered) return
         registered = true
         com.jamal2367.urlradio.log.AppLog.d(TAG, "listening to the tuner")
+        // what can be told about the sound at start (to see in the log what the unit does at power-on)
+        runCatching {
+            val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "start: saved source=${com.jamal2367.urlradio.widget.RadioWidget.source(context)}, last FM=${_freqKhz.value}, " +
+                "someone is playing music=${am.isMusicActive}, our player asked to play=${com.jamal2367.urlradio.widget.RadioWidget.ourPlayerActive()}")
+        }
         ContextCompat.registerReceiver(context, receiver, IntentFilter(ACTION_FREQ_UPDATE), ContextCompat.RECEIVER_EXPORTED)
         // the station that was on last time: its logo may still be missing
         if (_freqKhz.value > 0) searchLogo(_freqKhz.value)
@@ -233,14 +247,28 @@ class FmController(private val context: Context) {
         }
     }
 
-    /* The stations of the local list get their logos in the background, so that tuning one finds it ready */
+    /*
+     * The stations of the local list get their logos in the background, so that tuning one finds it ready.
+     * To spend as little internet as possible: at most once a day, only the frequencies that have no logo yet
+     * (the logos are kept on the unit), and a small batch each time.
+     */
     private fun prefetchKnownLogos() {
+        if (!com.jamal2367.urlradio.PlayerOptions.fmLogosOnline) return
+        val last = prefs.getLong("prefetch_at", 0L)
+        if (System.currentTimeMillis() - last < PREFETCH_EVERY_MS) return
         scope.launch {
-            delay(10_000)
+            delay(20_000)
+            prefs.edit().putLong("prefetch_at", System.currentTimeMillis()).apply()
+            var lookups = 0
             for (khz in FmStations.all.keys) {
+                if (infoFor(khz).logoUri.isNotEmpty()) continue
+                if (System.currentTimeMillis() - prefs.getLong("tried_$khz", 0L) < SEARCH_AGAIN_AFTER_MS) continue
+                if (lookups >= PREFETCH_BATCH) break
+                lookups++
                 try { fetchLogo(khz) } catch (e: Exception) { /* next one */ }
                 delay(2_000)
             }
+            com.jamal2367.urlradio.log.AppLog.d(TAG, "logos: $lookups looked up today")
             if (_freqKhz.value > 0) {
                 _info.value = infoFor(_freqKhz.value)
                 com.jamal2367.urlradio.widget.RadioWidget.refresh(context)
@@ -250,7 +278,10 @@ class FmController(private val context: Context) {
 
     companion object {
         private const val TAG = "FmController"
-        private const val SEARCH_AGAIN_AFTER_MS = 12L * 60 * 60 * 1000
+        // a frequency the internet had nothing for is not asked again for two weeks (the owner can pick a picture by hand)
+        private const val SEARCH_AGAIN_AFTER_MS = 14L * 24 * 60 * 60 * 1000
+        private const val PREFETCH_EVERY_MS = 24L * 60 * 60 * 1000
+        private const val PREFETCH_BATCH = 15
 
         @Volatile private var instance: FmController? = null
 

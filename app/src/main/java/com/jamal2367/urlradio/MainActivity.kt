@@ -50,11 +50,8 @@ import com.jamal2367.urlradio.helpers.FileHelper
 import com.jamal2367.urlradio.helpers.ImportHelper
 import com.jamal2367.urlradio.helpers.PreferencesHelper
 import com.jamal2367.urlradio.helpers.ShortcutHelper
-import com.jamal2367.urlradio.helpers.UpdateCheckHelper
 import com.jamal2367.urlradio.helpers.UserMessages
 import com.jamal2367.urlradio.playback.PlaybackConnection
-import com.jamal2367.urlradio.playback.RecordingEvent
-import com.jamal2367.urlradio.recording.RecordingStorage
 import com.jamal2367.urlradio.ui.AppActions
 import com.jamal2367.urlradio.ui.AppState
 import com.jamal2367.urlradio.ui.UrlRadioApp
@@ -208,8 +205,6 @@ class MainActivity : ComponentActivity() {
 
         var themeSelection by remember { mutableStateOf(PreferencesHelper.loadThemeSelection()) }
         var largeBuffer by remember { mutableStateOf(PreferencesHelper.loadLargeBufferSize()) }
-        var recordingFormat by remember { mutableStateOf(PreferencesHelper.loadRecordingFormat()) }
-        var recordingBitrate by remember { mutableIntStateOf(PreferencesHelper.loadRecordingBitrate()) }
         var showFindDialog by remember { mutableStateOf(false) }
         // the station whose logo address is being entered, by UUID so it survives recreation
         var logoUrlStationUuid by rememberSaveable { mutableStateOf<String?>(null) }
@@ -243,44 +238,6 @@ class MainActivity : ComponentActivity() {
             if (playbackState.errorEvent != null) {
                 snackbarHostState.showSnackbar(connectionFailed)
                 playback.consumeError()
-            }
-        }
-
-        val recordingFailed = stringResource(R.string.snackbar_recording_failed)
-        LaunchedEffect(playbackState.recordingEvent) {
-            when (val event = playbackState.recordingEvent) {
-                is RecordingEvent.Saved -> {
-                    val folder = RecordingStorage.folderDescription(this@MainActivity)
-                    playback.consumeRecordingEvent()
-                    snackbarHostState.showSnackbar(getString(R.string.snackbar_recording_saved, folder, event.fileName))
-                }
-                RecordingEvent.Failed -> {
-                    playback.consumeRecordingEvent()
-                    snackbarHostState.showSnackbar(recordingFailed)
-                }
-                null -> Unit
-            }
-        }
-
-        // Update check, as before roughly five seconds after start. Bound to the
-        // composition, so leaving the app cancels it.
-        val updateAvailable = stringResource(R.string.snackbar_update_available)
-        val showAction = stringResource(R.string.snackbar_show)
-        val releasesApiUrl = stringResource(R.string.snackbar_github_update_check_url)
-        val releasesPageUrl = stringResource(R.string.snackbar_url_app_home_page)
-        val appName = stringResource(R.string.app_name)
-        LaunchedEffect(Unit) {
-            kotlinx.coroutines.delay(5_000.milliseconds)
-            val newer = UpdateCheckHelper.findNewerRelease(releasesApiUrl, BuildConfig.VERSION_NAME)
-            if (newer != null) {
-                val result = snackbarHostState.showSnackbar(
-                    message = "$appName $newer $updateAvailable",
-                    actionLabel = showAction,
-                    duration = androidx.compose.material3.SnackbarDuration.Long,
-                )
-                if (result == androidx.compose.material3.SnackbarResult.ActionPerformed) {
-                    openUrl(releasesPageUrl)
-                }
             }
         }
 
@@ -330,8 +287,6 @@ class MainActivity : ComponentActivity() {
                     themeSelection = themeSelection,
                     themeLabel = AppThemeHelper.getCurrentTheme(this),
                     largeBuffer = largeBuffer,
-                    recordingFormat = recordingFormat,
-                    recordingBitrate = recordingBitrate,
                     stationSearchEnabled = stationSearchEnabled,
                 ),
                 actions = AppActions(
@@ -372,8 +327,6 @@ class MainActivity : ComponentActivity() {
                     onShare = { station -> shareStation(station) },
                     onStartSleepTimer = { playback.startSleepTimer(it) },
                     onCancelSleepTimer = { playback.cancelSleepTimer() },
-                    onStartRecording = { playback.startRecording(it) },
-                    onStopRecording = { playback.stopRecording() },
                     settings = SettingsCallbacks(
                         onThemeSelected = {
                             themeSelection = it
@@ -440,20 +393,9 @@ class MainActivity : ComponentActivity() {
                             largeBuffer = it
                             PreferencesHelper.saveLargeBufferSize(it)
                         },
-                        onRecordingFormatChanged = {
-                            recordingFormat = it
-                            PreferencesHelper.saveRecordingFormat(it)
-                            // keeps the bit rate if the new format offers it, else its default
-                            recordingBitrate = it.coerceBitrate(recordingBitrate)
-                            PreferencesHelper.saveRecordingBitrate(recordingBitrate)
-                        },
                         onStationSearchChanged = {
                             stationSearchEnabled = it
                             PreferencesHelper.saveStationSearchEnabled(it)
-                        },
-                        onRecordingBitrateChanged = {
-                            recordingBitrate = it
-                            PreferencesHelper.saveRecordingBitrate(it)
                         },
                         onEditStationsChanged = {
                             PreferencesHelper.saveEditStationsEnabled(it)

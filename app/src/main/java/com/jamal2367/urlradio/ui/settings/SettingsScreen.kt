@@ -54,7 +54,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import com.jamal2367.urlradio.Keys
 import com.jamal2367.urlradio.R
-import com.jamal2367.urlradio.recording.RecordingFormat
 import com.jamal2367.urlradio.ui.dialogs.ConfirmDialog
 import com.jamal2367.urlradio.ui.dialogs.WideDialogModifier
 import com.jamal2367.urlradio.ui.dialogs.WideDialogProperties
@@ -69,8 +68,6 @@ data class SettingsCallbacks(
     val onBackup: () -> Unit,
     val onRestore: () -> Unit,
     val onLargeBufferChanged: (Boolean) -> Unit,
-    val onRecordingFormatChanged: (RecordingFormat) -> Unit,
-    val onRecordingBitrateChanged: (Int) -> Unit,
     val onStationSearchChanged: (Boolean) -> Unit,
     val onEditStationsChanged: (Boolean) -> Unit,
     val onEditStreamUrisChanged: (Boolean) -> Unit,
@@ -84,8 +81,6 @@ fun SettingsScreen(
     themeSelection: String,
     themeLabel: String,
     largeBuffer: Boolean,
-    recordingFormat: RecordingFormat,
-    recordingBitrate: Int,
     stationSearchEnabled: Boolean,
     editStations: Boolean,
     editStreamUris: Boolean,
@@ -96,8 +91,6 @@ fun SettingsScreen(
     var showThemeDialog by remember { mutableStateOf(false) }
     var showExportFormatDialog by remember { mutableStateOf(false) }
     var showRemoveAllDialog by remember { mutableStateOf(false) }
-    var showRecordingFormatDialog by remember { mutableStateOf(false) }
-    var showRecordingBitrateDialog by remember { mutableStateOf(false) }
 
     LazyColumn(
         contentPadding = contentPadding,
@@ -164,6 +157,28 @@ fun SettingsScreen(
                         )
                     }
                 }
+                var gpsOk by remember { mutableStateOf(com.jamal2367.urlradio.fm.FmZone.hasPermission(ctx)) }
+                val gpsLauncher = androidx.activity.compose.rememberLauncherForActivityResult(
+                    androidx.activity.result.contract.ActivityResultContracts.RequestPermission()
+                ) { granted ->
+                    gpsOk = granted
+                    if (!granted) {
+                        // si el sistema no muestra el aviso, se abre la pantalla de permisos de la app
+                        ctx.startActivity(
+                            android.content.Intent(android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS)
+                                .setData(android.net.Uri.fromParts("package", ctx.packageName, null))
+                                .addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+                SettingsRow(
+                    title = "Emisoras FM: permiso de GPS",
+                    summary = if (gpsOk) "Concedido. La lista de imágenes pone primero las emisoras de tu zona" else "Para poner primero las imágenes de las emisoras de tu zona. Sin él se usa Santiago",
+                    icon = R.drawable.ic_search_24dp,
+                    onClick = {
+                        if (!gpsOk) gpsLauncher.launch(android.Manifest.permission.ACCESS_FINE_LOCATION)
+                    },
+                )
                 SettingsRow(
                     title = "Visualizador: permiso de micrófono",
                     summary = if (micOk) "Concedido. El widget Visualizador se mueve con el sonido" else "Necesario para que el widget Visualizador lea el audio. No se graba nada",
@@ -248,27 +263,6 @@ fun SettingsScreen(
             }
         }
 
-        item { CategoryHeader(stringResource(R.string.pref_recording_title)) }
-        item {
-            SettingsGroup {
-                SettingsRow(
-                    title = stringResource(R.string.pref_recording_format_title),
-                    summary = recordingFormatLabel(recordingFormat),
-                    icon = R.drawable.ic_music_note_24dp,
-                    onClick = { showRecordingFormatDialog = true },
-                )
-                // An uncompressed format has no bit rate to choose.
-                SettingsRow(
-                    title = stringResource(R.string.pref_recording_bitrate_title),
-                    summary = if (recordingFormat.hasBitrate) stringResource(R.string.pref_recording_bitrate_value, recordingBitrate)
-                        else stringResource(R.string.pref_recording_bitrate_not_applicable),
-                    icon = R.drawable.ic_network_check_24dp,
-                    enabled = recordingFormat.hasBitrate,
-                    onClick = { showRecordingBitrateDialog = true },
-                )
-            }
-        }
-
         item { CategoryHeader(stringResource(R.string.pref_advanced_title)) }
         item {
             SettingsGroup {
@@ -325,55 +319,6 @@ fun SettingsScreen(
                 )
             }
         }
-    }
-
-    if (showRecordingFormatDialog) {
-        ChoiceDialog(
-            title = stringResource(R.string.pref_recording_format_title),
-            icon = R.drawable.ic_record_24dp,
-            options = RecordingFormat.available.map { format ->
-                ThemeOption(
-                    value = format.key,
-                    label = recordingFormatLabel(format),
-                    summary = stringResource(
-                        when (format) {
-                            RecordingFormat.AAC -> R.string.pref_recording_format_aac_summary
-                            RecordingFormat.OPUS -> R.string.pref_recording_format_opus_summary
-                            RecordingFormat.WAV -> R.string.pref_recording_format_wav_summary
-                        }
-                    ),
-                    icon = R.drawable.ic_music_note_24dp,
-                )
-            },
-            selected = recordingFormat.key,
-            onSelect = { key ->
-                showRecordingFormatDialog = false
-                callbacks.onRecordingFormatChanged(RecordingFormat.fromKey(key))
-            },
-            onDismiss = { showRecordingFormatDialog = false },
-        )
-    }
-
-    if (showRecordingBitrateDialog) {
-        ChoiceDialog(
-            title = stringResource(R.string.pref_recording_bitrate_title),
-            icon = R.drawable.ic_network_check_24dp,
-            options = recordingFormat.bitratesKbps.map { kbps ->
-                ThemeOption(
-                    value = kbps.toString(),
-                    label = stringResource(R.string.pref_recording_bitrate_value, kbps),
-                    // kbit/s * 3600 s / 8 bit / 1000 kB = MB per hour
-                    summary = stringResource(R.string.pref_recording_bitrate_size, kbps * 3600 / 8 / 1000),
-                    icon = R.drawable.ic_network_check_24dp,
-                )
-            },
-            selected = recordingBitrate.toString(),
-            onSelect = { value ->
-                showRecordingBitrateDialog = false
-                callbacks.onRecordingBitrateChanged(value.toInt())
-            },
-            onDismiss = { showRecordingBitrateDialog = false },
-        )
     }
 
     if (showThemeDialog) {
@@ -607,16 +552,6 @@ private fun SettingsRowLayout(
         trailing?.invoke()
     }
 }
-
-/* "AAC (.m4a)" and so on. */
-@Composable
-private fun recordingFormatLabel(format: RecordingFormat): String = stringResource(
-    when (format) {
-        RecordingFormat.AAC -> R.string.pref_recording_format_aac
-        RecordingFormat.OPUS -> R.string.pref_recording_format_opus
-        RecordingFormat.WAV -> R.string.pref_recording_format_wav
-    }
-)
 
 /* A list of options to pick one from; picking closes the dialog. */
 @Composable

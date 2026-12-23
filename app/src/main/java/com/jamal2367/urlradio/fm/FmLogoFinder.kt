@@ -249,6 +249,185 @@ object FmLogoFinder {
         return null
     }
 
+    /* ---- the list the owner picks from ---- */
+
+    /** One picture on offer: where it comes from, which station it belongs to and how far that is from the car. */
+    class Candidate(
+        val title: String,
+        val place: String,          // province / city as the source writes it, "" when unknown
+        val imageUrl: String,
+        val source: String,         // "TuneIn", "Radio Browser", "Wikipedia"
+        val distanceKm: Double?,    // null when the source gives no position
+        val rank: Double,
+    )
+
+    /**
+     * The pictures that could be this frequency's, from TuneIn, Radio Browser and Wikipedia, best first: the ones
+     * whose name fits come first, and among them the ones nearest to [lat], [lon]. Only addresses are collected here;
+     * the pictures are downloaded by whoever shows them. Blocking: call from IO. Throws when no source answers at all.
+     */
+    fun candidates(name: String, mhz: String, lat: Double, lon: Double): List<Candidate> {
+        val out = ArrayList<Candidate>()
+        var answered = false
+
+        fun add(title: String, place: String, url: String, source: String, geo: Pair<Double, Double>?, fit: Int) {
+            if (!url.startsWith("http")) return
+            var dist: Double? = geo?.let { FmZone.km(lat, lon, it.first, it.second) }
+            if (dist == null) {
+                // a place written as text: the distance to the city it names
+                FmZone.cityIn(place)?.let { dist = FmZone.km(lat, lon, it.lat, it.lon) }
+            }
+            val d = dist
+            // text that fits weighs most; then the nearer, the better; an unknown place sits in the middle
+            val rank = fit * 1000.0 - (d ?: 120.0)
+            out += Candidate(title, place, url, source, d, rank)
+        }
+
+        // 0) a logo known for sure for this frequency
+        KNOWN_LOGOS[mhz]?.let { add(if (name.isNotBlank()) name else "$mhz FM", "", it, "TuneIn", null, 6) }
+
+        // 1) TuneIn: every Dominican entry the search finds; the place comes from the station's description
+        val queries = listOfNotNull(name.takeIf { it.isNotBlank() }, "$mhz fm")
+        val seenIds = HashSet<String>()
+        for (q in queries) {
+            try {
+                for (e in searchTuneInEntries(q)) {
+                    answered = true
+                    if (!seenIds.add(e.guideId.ifEmpty { e.image })) continue
+                    val fit = (if (tuneInFits(e.text, name, mhz)) 3 else 0) + (if (score(e.text, name, mhz) > 0) 1 else 0)
+                    val place = if (e.guideId.isNotEmpty() && seenIds.size <= 8) tuneInPlace(e.guideId) else ""
+                    add(e.text, place, e.image, "TuneIn", null, fit)
+                }
+            } catch (ex: Exception) {
+                // the other sources follow
+            }
+        }
+
+        // 2) Radio Browser: the stations of the country, with province and, often, a position
+        for (q in queries.distinct()) {
+            try {
+                for (e in searchDirectoryFull(q)) {
+                    answered = true
+                    val sc = score(e.name, name, mhz)
+                    if (sc <= 0 && name.isNotBlank()) continue
+                    val geo = if (e.lat != null && e.lon != null && !(e.lat == 0.0 && e.lon == 0.0)) e.lat to e.lon else null
+                    add(e.name, e.state, e.icon, "Radio Browser", geo, sc)
+                }
+            } catch (ex: Exception) {
+                // next
+            }
+        }
+
+        // 3) Wikipedia: the picture of the station's page
+        if (name.isNotBlank()) {
+            try {
+                val w = wikipediaImageUrl(name)
+                answered = true
+                if (w != null) add(w.first, "", w.second, "Wikipedia", null, 2)
+            } catch (ex: Exception) {
+                // none
+            }
+        }
+
+        if (!answered) throw java.io.IOException("no source answered")
+        return out.distinctBy { it.imageUrl }.sortedByDescending { it.rank }.take(18)
+    }
+
+    /** Bytes of a picture for the list (null when it does not download). */
+    fun fetch(url: String): ByteArray? = try { get(url)?.takeIf { widthOf(it) >= 16 } } catch (e: Exception) { null }
+
+    private class TuneInEntry(val text: String, val image: String, val guideId: String)
+
+    private fun searchTuneInEntries(query: String): List<TuneInEntry> {
+        val body = get("https://opml.radiotime.com/Search.ashx?render=json&query=${enc(query)}")?.toString(Charsets.UTF_8)
+            ?: throw java.io.IOException("TuneIn gave no answer")
+        val out = ArrayList<TuneInEntry>()
+        fun walk(arr: JSONArray?) {
+            if (arr == null) return
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                walk(o.optJSONArray("children"))
+                val text = o.optString("text")
+                val image = o.optString("image").trim()
+                val where = norm(text + " " + o.optString("subtext"))
+                if (image.isEmpty() || !(where.contains("dominican") || where.contains("dominicana"))) continue
+                val https = image.replace("http://", "https://")
+                // ...q.jpg is the small one; ...g.jpg is the large one
+                val big = if (https.endsWith("q.jpg")) https.removeSuffix("q.jpg") + "g.jpg" else https
+                out += TuneInEntry(text, big, o.optString("guide_id"))
+            }
+        }
+        walk(JSONObject(body).optJSONArray("body"))
+        return out
+    }
+
+    /* The place TuneIn gives for a station ("Santiago, Dominican Republic"), "" when it says none */
+    private fun tuneInPlace(guideId: String): String {
+        return try {
+            val body = get("https://opml.radiotime.com/Describe.ashx?render=json&id=${enc(guideId)}")?.toString(Charsets.UTF_8) ?: return ""
+            var found = ""
+            fun look(o: Any?) {
+                if (found.isNotEmpty()) return
+                when (o) {
+                    is JSONObject -> {
+                        for (k in listOf("location", "current_location")) {
+                            val v = o.optString(k).trim()
+                            if (v.isNotEmpty()) { found = v; return }
+                        }
+                        o.keys().forEach { look(o.opt(it)) }
+                    }
+                    is JSONArray -> for (i in 0 until o.length()) look(o.opt(i))
+                }
+            }
+            look(JSONObject(body).opt("body"))
+            found
+        } catch (e: Exception) { "" }
+    }
+
+    private class DirEntry(val name: String, val icon: String, val state: String, val lat: Double?, val lon: Double?)
+
+    private fun searchDirectoryFull(query: String): List<DirEntry> {
+        var last: Exception? = null
+        for (host in RADIO_BROWSER) {
+            try {
+                val url = "$host/json/stations/search?name=${enc(query)}&countrycode=DO&hidebroken=true&limit=30&order=clickcount&reverse=true"
+                val body = get(url)?.toString(Charsets.UTF_8) ?: continue
+                val arr = JSONArray(body)
+                val out = ArrayList<DirEntry>()
+                for (i in 0 until arr.length()) {
+                    val o: JSONObject = arr.getJSONObject(i)
+                    val icon = o.optString("favicon").trim()
+                    if (!icon.startsWith("http")) continue
+                    val lat = if (o.isNull("geo_lat")) null else o.optDouble("geo_lat")
+                    val lon = if (o.isNull("geo_long")) null else o.optDouble("geo_long")
+                    out += DirEntry(o.optString("name"), icon, o.optString("state").trim(), lat?.takeIf { !it.isNaN() }, lon?.takeIf { !it.isNaN() })
+                }
+                return out
+            } catch (e: Exception) {
+                last = e
+            }
+        }
+        throw last ?: java.io.IOException("no directory answered")
+    }
+
+    /* (page title, picture address) of the Wikipedia page of the station, or null */
+    private fun wikipediaImageUrl(name: String): Pair<String, String>? {
+        val q = "$name radio República Dominicana"
+        val url = "https://es.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrlimit=4" +
+            "&gsrsearch=${enc(q)}&prop=pageimages&piprop=thumbnail&pithumbsize=800"
+        val body = get(url)?.toString(Charsets.UTF_8) ?: return null
+        val pages = JSONObject(body).optJSONObject("query")?.optJSONObject("pages") ?: return null
+        val tokens = tokens(name)
+        for (k in pages.keys().asSequence().toList()) {
+            val p = pages.getJSONObject(k)
+            val title = norm(p.optString("title"))
+            val thumb = p.optJSONObject("thumbnail")?.optString("source").orEmpty()
+            if (thumb.isEmpty() || tokens.isEmpty() || !tokens.all { title.contains(it) }) continue
+            return p.optString("title") to thumb
+        }
+        return null
+    }
+
     /* ---- helpers ---- */
 
     private fun get(url: String): ByteArray? {
