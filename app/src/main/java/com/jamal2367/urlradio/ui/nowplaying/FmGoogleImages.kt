@@ -75,7 +75,11 @@ fun FmGoogleImages(words: String, onPicked: (String) -> Unit, onDismiss: () -> U
                 setOnLongClickListener {
                     val hit = hitTestResult
                     if (hit.type == WebView.HitTestResult.IMAGE_TYPE || hit.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE) {
-                        take(hit.extra)
+                        val a = hit.extra.orEmpty()
+                        // the pictures of the results page are small versions: the big one is there once it is opened
+                        if (a.startsWith("data:") || a.contains("gstatic.com")) {
+                            Toast.makeText(context, "Esa es la miniatura: tócala para abrirla y pulsa \"Usar la imagen grande\"", Toast.LENGTH_LONG).show()
+                        } else take(a)
                         true
                     } else false
                 }
@@ -104,7 +108,7 @@ fun FmGoogleImages(words: String, onPicked: (String) -> Unit, onDismiss: () -> U
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp),
                 ) {
-                    Text("Mantén pulsada una imagen, o ábrela y pulsa el botón", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
+                    Text("Toca una imagen para abrirla y pulsa el botón", style = MaterialTheme.typography.bodyLarge, modifier = Modifier.weight(1f))
                     Button(onClick = {
                         // the answer comes as a JSON string: "https:\/\/..."
                         web?.evaluateJavascript(BIGGEST_JS) { v ->

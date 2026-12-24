@@ -3,7 +3,10 @@ name: Build debug APK
 on:
   workflow_dispatch:
   push:
-    branches: [paquete-28, paquete-29]
+    branches: [paquete-28, paquete-29, paquete-30]
+
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -29,3 +32,13 @@ jobs:
         with:
           name: urlradio-debug-apk
           path: app/build/outputs/apk/debug/*.apk
+
+      # the APK as a direct download, one per package branch
+      - name: Publish APK
+        if: startsWith(github.ref_name, 'paquete-')
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/*.apk "URL-Radio-${GITHUB_REF_NAME}.apk"
+          gh release create "apk-${GITHUB_REF_NAME}" --prerelease --target "$GITHUB_SHA" --title "URL Radio ${GITHUB_REF_NAME}" --notes "APK de prueba" || true
+          gh release upload "apk-${GITHUB_REF_NAME}" "URL-Radio-${GITHUB_REF_NAME}.apk" --clobber

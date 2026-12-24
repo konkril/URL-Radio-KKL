@@ -157,6 +157,11 @@ fun NowPlayingScreen(
             }
         }
     }
+    fun fromDevice() {
+        try { pickImage.launch("image/*") } catch (e: Exception) {
+            android.widget.Toast.makeText(context, "Esta radio no tiene galería: usa la dirección de internet", android.widget.Toast.LENGTH_LONG).show()
+        }
+    }
     val fmLabel = if (freq > 0) "${FmController.formatMhz(freq)} MHz" else "FM"
     if (fmMenu && freq > 0) {
         AlertDialog(
@@ -168,9 +173,7 @@ fun NowPlayingScreen(
                     TextButton(onClick = { fmMenu = false; fmText = fmInfo.name; fmAsk = "name" }) { Text("Cambiar el nombre", fontSize = 20.sp) }
                     TextButton(onClick = {
                         fmMenu = false
-                        try { pickImage.launch("image/*") } catch (e: Exception) {
-                            android.widget.Toast.makeText(context, "Esta radio no tiene galería: usa la dirección de internet", android.widget.Toast.LENGTH_LONG).show()
-                        }
+                        fromDevice()
                     }) { Text("Elegir una imagen del equipo", fontSize = 20.sp) }
                     TextButton(onClick = { fmMenu = false; fmText = ""; fmAsk = "url" }) { Text("Imagen desde internet (dirección de la imagen o de la página)", fontSize = 20.sp) }
                     TextButton(onClick = { fmMenu = false; fm.resetCustom(freq) }) { Text("Volver al nombre y logo automáticos", fontSize = 20.sp) }
@@ -182,6 +185,7 @@ fun NowPlayingScreen(
     if (fmPicker && freq > 0) {
         FmImagePicker(
             freqKhz = freq, stationName = fmInfo.name,
+            onDevice = { fmPicker = false; fromDevice() },
             onMore = { fmPicker = false; fmMenu = true },
             onDismiss = { fmPicker = false },
         )

@@ -16,7 +16,10 @@ package com.jamal2367.urlradio.fm
 object FmLogos {
 
     /** Raise it when the table gets better pictures: the automatic logos are then downloaded again, once. */
-    const val VERSION = 29
+    const val VERSION = 30
+
+    /** From this width on a logo looks sharp on the unit: nothing better is looked for. */
+    const val GOOD_PX = 300
 
     private fun tuneIn(id: Int) = "https://cdn-profiles.tunein.com/s$id/images/logog.jpg"
     private fun streema(hash: String, ext: String = "jpg") =
@@ -83,6 +86,15 @@ object FmLogos {
     private val onlyOffered: Map<Int, List<String>> = mapOf(
         91_300 to listOf(tuneIn(13440)),
     )
+
+    /** Frequencies whose logo of version 29 was another station's, or was taken by the frequency alone: looked for again. */
+    val recheck: Set<Int> = setOf(90_100, 94_700, 96_700, 97_100, 104_100, 106_500)
+
+    /** The ones that are heard most go first. */
+    val first: List<Int> = listOf(91_300, 89_300, 90_100, 95_100, 95_500)
+
+    /** A picture the owner does not want: it is offered in the list, but never taken by itself. */
+    fun unwanted(khz: Int, url: String): Boolean = khz == 91_300 && Regex("(^|[^0-9])s13440([^0-9]|$)").containsMatchIn(url)
 
     /** The addresses for a frequency, best first (empty when none is known). */
     fun of(khz: Int): List<String> = table[khz].orEmpty()

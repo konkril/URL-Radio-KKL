@@ -31,10 +31,13 @@ import java.util.concurrent.TimeUnit
 
 object FmLogoFinder {
 
-    class Found(val bytes: ByteArray, val stationName: String?)
+    class Found(val bytes: ByteArray, val stationName: String?, val width: Int)
 
-    /** Result of a search: [found] null with [reachable] true means "the internet answered, there is none". */
-    class Result(val found: Found?, val reachable: Boolean)
+    /**
+     * Result of a search: [found] null with [reachable] true means "the internet answered, there is none".
+     * [complete] is false when a source did not answer, so that something better may still turn up another day.
+     */
+    class Result(val found: Found?, val reachable: Boolean, val complete: Boolean)
 
     private val client: OkHttpClient = OkHttpClient.Builder()
         .connectTimeout(7, TimeUnit.SECONDS)
@@ -53,7 +56,7 @@ object FmLogoFinder {
     fun download(url: String): ByteArray? {
         if (url.startsWith("data:")) return dataUri(url) ?: throw java.io.IOException("the picture in the page could not be read")
         val u = url.trim().let { if (it.startsWith("http://") || it.startsWith("https://")) it else "https://$it" }
-        val bytes = get(u) ?: throw java.io.IOException("the address answered with an error")
+        val bytes = getBiggest(u) ?: throw java.io.IOException("the address answered with an error")
         if (widthOf(bytes) >= 16) return bytes
         // not a picture: a web page?
         val html = String(bytes, 0, minOf(bytes.size, 400_000), Charsets.UTF_8)
@@ -88,113 +91,89 @@ object FmLogoFinder {
     private fun resolve(base: String, ref: String): String =
         try { java.net.URI(base).resolve(ref.trim().replace("&amp;", "&")).toString() } catch (e: Exception) { ref }
 
-    /** Only the table of known logos (no searching): the picture, or null; throws when there is no internet. */
-    fun fromTable(khz: Int): ByteArray? {
-        val urls = FmLogos.of(khz)
-        if (urls.isEmpty()) return null
+    /* The sharpest picture seen so far, and what happened with the sources */
+    private class Best(val khz: Int) {
+        var bytes: ByteArray? = null
+        var width = 0
+        var title: String? = null
         var answered = false
-        var last: Exception? = null
-        var spare: ByteArray? = null   // a small one, kept in case no big one downloads
-        for (u in urls) {
+        var failed = false
+        val good: Boolean get() = width >= FmLogos.GOOD_PX
+        private val seen = HashSet<String>()
+
+        /* Downloads one address and keeps it when it is bigger than the best one so far */
+        fun offer(url: String, entryTitle: String?, from: String) {
+            if (good || !url.startsWith("http") || !seen.add(url) || FmLogos.unwanted(khz, url)) return
             try {
-                val b = get(u)
+                val b = getBiggest(url)
                 answered = true
                 val w = if (b != null) widthOf(b) else 0
-                com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "table $khz: $w px from $u")
-                if (b == null || w < 48) continue
-                if (w >= 140) return b
-                if (spare == null) spare = b
+                com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "$khz $from: $w px ${entryTitle?.let { "'$it' " } ?: ""}$url")
+                if (b != null && w >= 64 && w > width) { bytes = b; width = w; title = entryTitle }
             } catch (e: Exception) {
-                last = e
+                failed = true
             }
         }
-        if (!answered && last != null) throw last
-        return spare
+
+        fun source(block: () -> Unit) {
+            if (good) return
+            try { block(); answered = true } catch (e: Exception) { failed = true }
+        }
     }
 
-    /** [name] may be empty (frequency only); [mhz] is like "96.3". The table is not looked at here. */
-    fun find(name: String, mhz: String): Result {
-        var reachable = false
-        // 1) TuneIn: the stations of Santiago, then its search
-        try {
-            val region = regionEntries()
-            reachable = true
-            val fits = region.filter { tuneInFits(it.text, name, mhz) }
-            val best = pickBest(fits.map { it.image })
-            if (best != null) {
-                val title = fits.firstOrNull { it.image == best.second }?.text
-                com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "TuneIn Santiago: '$title'")
-                return Result(Found(best.first, if (name.isBlank()) title else null), true)
-            }
-        } catch (e: Exception) {
-            // no TuneIn answer: the other sources follow
-        }
-        if (name.isNotBlank()) {
-            try {
-                val fits = searchTuneInEntries(name).also { reachable = true }.filter { tuneInFits(it.text, name, mhz) }
-                val best = pickBest(fits.map { it.image })
-                if (best != null) {
-                    com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "TuneIn: '${fits.firstOrNull { it.image == best.second }?.text}'")
-                    return Result(Found(best.first, null), true)
-                }
-            } catch (e: Exception) {
-                // the other sources follow
-            }
-        }
-        val queries = listOfNotNull(name.takeIf { it.isNotBlank() }, mhz)
-        // 2) radio directory: icons of the stations of the country
-        for (q in queries) {
-            val list = try {
-                searchDirectory(q).also { reachable = true }
-            } catch (e: Exception) {
-                continue
-            }
-            val ranked = list.sortedByDescending { score(it.first, name, mhz) }
-            val best = pickBest(ranked.filter { score(it.first, name, mhz) > 0 }.map { it.second })
-            if (best != null) {
-                val title = ranked.firstOrNull { it.second == best.second }?.first
-                return Result(Found(best.first, title), true)
-            }
-        }
-        // 3) Wikipedia: the picture of the station's page
-        if (name.isNotBlank()) {
-            try {
-                val bytes = wikipediaImage(name)
-                reachable = true
-                if (bytes != null) return Result(Found(bytes, null), true)
-            } catch (e: Exception) {
-                // no connection or an odd answer
-            }
-            // 4) an image search: only a squarish picture whose title or page speaks of this very station
-            try {
-                val hits = webImages(webQuery(name, mhz)).also { reachable = true }
-                val sure = hits.filter { surelyThis(it, name, mhz) }.take(4)
-                val best = pickBest(sure.map { it.image }) ?: pickBest(sure.map { it.thumb })
-                if (best != null) {
-                    com.jamal2367.urlradio.log.AppLog.d("FmLogoFinder", "image search: ${best.second}")
-                    return Result(Found(best.first, null), true)
-                }
-            } catch (e: Exception) {
-                // the stand-in card is used
-            }
-        }
-        return Result(null, reachable)
-    }
-
-    /* ---- TuneIn ---- */
-
-    /*
-     * A TuneIn entry is taken only when it is surely this station: its text carries the frequency, or the whole
-     * name (as words). A short single word ("Salsa", "Digital") needs the frequency: there are many stations like that.
+    /**
+     * The sharpest logo of a station. The sources are asked one after the other, the surest ones first, until one
+     * gives a picture that is big enough; otherwise the biggest of all is kept. A picture is taken only when its
+     * entry names the station: the frequency alone is not enough, in other cities it belongs to somebody else.
+     * [name] may be empty (then the frequency has to do); [mhz] is like "96.3". Blocking: call from IO.
      */
-    private fun tuneInFits(entry: String, name: String, mhz: String): Boolean {
-        val n = " " + norm(entry).replace(Regex("[^a-z0-9.]+"), " ") + " "
-        if (mhz.isNotEmpty() && Regex("(^|[^0-9])" + Regex.escape(mhz) + "([^0-9]|$)").containsMatchIn(n)) return true
-        val wanted = norm(name).replace(Regex("[^a-z0-9]+"), " ").trim()
-        if (wanted.isEmpty()) return false
-        val words = wanted.split(' ').size
-        return n.contains(" $wanted ") && (words >= 2 || wanted.length >= 7)
+    fun find(khz: Int, name: String, mhz: String): Result {
+        val best = Best(khz)
+        // 1) the addresses known for this frequency
+        for (u in FmLogos.of(khz)) best.offer(u, null, "table")
+        // 2) TuneIn: the stations of Santiago, then its search
+        best.source { regionEntries().filter { fits(it.text, name, mhz) }.take(3).forEach { best.offer(it.image, it.text, "TuneIn Santiago") } }
+        if (name.isNotBlank()) {
+            best.source { searchTuneInEntries(name).filter { fits(it.text, name, mhz) }.take(3).forEach { best.offer(it.image, it.text, "TuneIn") } }
+        }
+        // 3) radio directory: icons of the stations of the country
+        best.source { searchDirectory(name.ifBlank { mhz }).filter { fits(it.first, name, mhz) }.take(3).forEach { best.offer(it.second, it.first, "Radio Browser") } }
+        if (name.isNotBlank()) {
+            // 4) an image search: only a squarish picture whose title or page names this very station and its frequency
+            best.source {
+                webImages(webQuery(name, mhz)).filter { surelyThis(it, name, mhz) && it.width >= FmLogos.GOOD_PX && it.width <= 2000 }
+                    .take(4).forEach { best.offer(it.image, it.title.take(60), "image search") }
+            }
+            // 5) Wikipedia: the picture of the station's page (a name of one common word finds other things there)
+            if (strong(name)) best.source { wikipediaImage(name)?.let { best.offer(it.second, it.first, "Wikipedia") } }
+        }
+        val b = best.bytes
+        return Result(if (b != null) Found(b, if (name.isBlank()) best.title else null, best.width) else null, best.answered, !best.failed)
     }
+
+    /* A name that by itself tells a station: two words or a long one. "Mix", "Salsa" or "Flow" need the frequency too. */
+    private fun strong(name: String): Boolean {
+        val words = plainWords(name).split(' ').filter { it.isNotEmpty() && it !in STOP }
+        return words.size >= 2 && words.any { it.length >= 4 && !it.all(Char::isDigit) } || words.any { it.length >= 7 }
+    }
+
+    private fun plainWords(s: String): String = norm(s).replace(Regex("[^a-z0-9]+"), " ").trim()
+
+    /* The text carries the station's own words, as whole words */
+    private fun named(text: String, name: String): Boolean {
+        val t = " " + plainWords(text) + " "
+        val tokens = tokens(name)
+        if (tokens.isNotEmpty()) return tokens.all { t.contains(" $it ") }
+        // names with no word of their own ("La 91", "La N", "H-102") match as a whole
+        val whole = plainWords(name)
+        return whole.isNotEmpty() && t.contains(" $whole ")
+    }
+
+    private fun hasFrequency(text: String, mhz: String): Boolean =
+        mhz.isNotEmpty() && Regex("(^|[^0-9])" + mhz.replace(".", "[.,]") + "([^0-9]|$)").containsMatchIn(text)
+
+    private fun fits(entry: String, name: String, mhz: String): Boolean =
+        if (name.isBlank()) hasFrequency(entry, mhz) else named(entry, name) && (hasFrequency(entry, mhz) || strong(name))
 
     /* ---- Radio Browser ---- */
 
@@ -220,35 +199,10 @@ object FmLogoFinder {
         throw last ?: java.io.IOException("no directory answered")
     }
 
-    /* How well a directory entry fits what we are looking for (0 = does not fit) */
-    private fun score(entryName: String, name: String, mhz: String): Int {
-        val n = norm(entryName)
-        var s = 0
-        if (mhz.isNotEmpty() && Regex("(^|[^0-9])" + Regex.escape(mhz) + "([^0-9]|$)").containsMatchIn(n)) s += 2
-        val tokens = tokens(name)
-        if (tokens.isNotEmpty() && tokens.all { n.contains(it) }) s += 3
-        // names with no word of their own ("La 91") match as a whole
-        else if (tokens.isEmpty() && norm(name).isNotBlank() && n.contains(norm(name))) s += 3
-        return s
-    }
-
-    /* Downloads the candidates and keeps the sharpest one; the first one that is big enough wins right away */
-    private fun pickBest(urls: List<String>): Pair<ByteArray, String>? {
-        var best: Pair<ByteArray, String>? = null
-        var bestW = 0
-        for (u in urls.distinct().take(5)) {
-            val bytes = try { get(u) } catch (e: Exception) { null } ?: continue
-            val w = widthOf(bytes)
-            if (w < 64) continue
-            if (w >= 300) return bytes to u
-            if (w > bestW) { best = bytes to u; bestW = w }
-        }
-        return best
-    }
-
     /* ---- Wikipedia ---- */
 
-    private fun wikipediaImage(name: String): ByteArray? {
+    // (page title, picture address)
+    private fun wikipediaImage(name: String): Pair<String, String>? {
         val q = "$name radio República Dominicana"
         val url = "https://es.wikipedia.org/w/api.php?action=query&format=json&generator=search&gsrlimit=4" +
             "&gsrsearch=${enc(q)}&prop=pageimages&piprop=thumbnail&pithumbsize=800"
@@ -262,16 +216,15 @@ object FmLogoFinder {
             val title = norm(p.optString("title"))
             val thumb = p.optJSONObject("thumbnail")?.optString("source").orEmpty()
             if (thumb.isEmpty() || tokens.isEmpty() || !tokens.all { title.contains(it) }) continue
-            val bytes = get(thumb) ?: continue
-            if (widthOf(bytes) >= 150) return bytes
+            return p.optString("title") to thumb
         }
         return null
     }
 
     /* ---- the list the owner picks from ---- */
 
-    /** One picture on offer: what it is, its address, a small version for the list and where it comes from. */
-    class Candidate(val title: String, val imageUrl: String, val thumbUrl: String, val source: String)
+    /** One picture on offer: what it is, its address, a small version for the list, where it comes from and its size (0 = not known). */
+    class Candidate(val title: String, val imageUrl: String, val thumbUrl: String, val source: String, val width: Int = 0, val height: Int = 0)
 
     /** What is asked to the image searches by default. */
     fun webQuery(name: String, mhz: String, city: String = "Santiago"): String =
@@ -287,21 +240,23 @@ object FmLogoFinder {
         val jobs = ArrayList<() -> List<Candidate>>()
         if (query == null) {
             jobs += {
-                regionEntries().filter { tuneInFits(it.text, name, mhz) || score(it.text, name, mhz) > 0 }
+                regionEntries().filter { hasFrequency(it.text, mhz) || (name.isNotBlank() && named(it.text, name)) }
                     .map { Candidate(it.text, it.image, it.image, "TuneIn") }
             }
             if (name.isNotBlank()) jobs += {
-                searchTuneInEntries(name).filter { score(it.text, name, mhz) > 0 }.map { Candidate(it.text, it.image, it.image, "TuneIn") }
+                searchTuneInEntries(name).filter { hasFrequency(it.text, mhz) || named(it.text, name) }.map { Candidate(it.text, it.image, it.image, "TuneIn") }
             }
             jobs += {
-                searchDirectory(name.ifBlank { mhz }).filter { score(it.first, name, mhz) > 0 }
+                searchDirectory(name.ifBlank { mhz }).filter { hasFrequency(it.first, mhz) || (name.isNotBlank() && named(it.first, name)) }
                     .map { Candidate(it.first, it.second, it.second, "Radio Browser") }
             }
         }
         val words = query ?: webQuery(name, mhz)
         jobs += {
-            webImages(words).sortedByDescending { (if (surelyThis(it, name, mhz)) 2 else 0) + (if (it.squarish) 1 else 0) }
-                .map { Candidate(it.title, it.image, it.thumb, "Internet") }
+            // the ones that are surely this station first; among equals the big and squarish ones
+            webImages(words).sortedByDescending {
+                (if (surelyThis(it, name, mhz)) 4 else 0) + (if (it.width >= FmLogos.GOOD_PX) 2 else 0) + (if (it.squarish) 1 else 0)
+            }.map { Candidate(it.title, it.image, it.thumb, "Internet", it.width, it.height) }
         }
         // all at the same time: the list is ready as soon as the slowest one answers
         val pool = java.util.concurrent.Executors.newFixedThreadPool(jobs.size)
@@ -340,9 +295,7 @@ object FmLogoFinder {
         val text = norm(w.title + " " + w.page + " " + w.image)
         // "95.5", "95-5", "95_5" or "955"
         val freq = Regex("(^|[^0-9])" + mhz.replace(".", "[^0-9]?") + "([^0-9]|$)").containsMatchIn(text)
-        val tokens = tokens(name)
-        val named = if (tokens.isNotEmpty()) tokens.all { text.contains(it) } else text.contains(norm(name))
-        return freq && named
+        return freq && named(text, name)
     }
 
     /* Bing first (its page carries the results), DuckDuckGo when Bing gives none. No account or key is needed. */
@@ -400,7 +353,31 @@ object FmLogoFinder {
         s.replace("&quot;", "\"").replace("&#39;", "'").replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
 
     /** Bytes of a picture for the list (null when it does not download). */
-    fun fetch(url: String): ByteArray? = try { get(url)?.takeIf { widthOf(it) >= 16 } } catch (e: Exception) { null }
+    fun fetch(url: String): ByteArray? = try { getBiggest(url)?.takeIf { widthOf(it) >= 16 } } catch (e: Exception) { null }
+
+    /*
+     * TuneIn keeps each logo in several sizes, told apart by the last letter (g = 600 px, d = 300, q = 145), and as
+     * jpg or png: which of the two is not known beforehand, and asking for the wrong one gives an error.
+     */
+    private val TUNEIN_LOGO = Regex("^(https?://[^/]*(?:tunein|radiotime)\\.com/.*?)[a-z]\\.(jpg|png)(?:\\?.*)?$")
+
+    private fun variants(url: String): List<String> {
+        val m = TUNEIN_LOGO.find(url) ?: return listOf(url)
+        val base = m.groupValues[1]
+        val other = if (m.groupValues[2] == "jpg") "png" else "jpg"
+        return (listOf("g", "d", "q").flatMap { listOf("$base$it.${m.groupValues[2]}", "$base$it.$other") } + url).distinct()
+    }
+
+    /* The picture of an address, in the biggest size its host has. Null = the host answered that there is none. */
+    private fun getBiggest(url: String): ByteArray? {
+        val all = variants(url)
+        if (all.size == 1) return get(url)
+        for (v in all) get(v)?.takeIf { widthOf(it) >= 16 }?.let { return it }
+        return null
+    }
+
+    /** Width in pixels of a picture (0 or less when it is not one). */
+    fun widthOfPicture(bytes: ByteArray): Int = widthOf(bytes)
 
     private class TuneInEntry(val text: String, val image: String)
 
@@ -436,9 +413,7 @@ object FmLogoFinder {
                 val where = norm(text + " " + o.optString("subtext"))
                 if (image.isEmpty() || (onlyDominican && !where.contains("dominican"))) continue
                 val https = image.replace("http://", "https://")
-                // ...q.jpg is the small one; ...g.jpg is the large one
-                val big = if (https.endsWith("q.jpg")) https.removeSuffix("q.jpg") + "g.jpg" else https
-                out += TuneInEntry(text, big)
+                out += TuneInEntry(text, https)
             }
         }
         walk(JSONObject(body).optJSONArray("body"))
@@ -477,7 +452,7 @@ object FmLogoFinder {
     private fun tokens(name: String): List<String> =
         norm(name).split(Regex("[^a-z0-9]+")).filter { it.length > 1 && it !in STOP && !it.all(Char::isDigit) }
 
-    private val STOP = setOf("radio", "fm", "la", "el", "de", "del", "los", "las", "tele", "mhz")
+    private val STOP = setOf("radio", "fm", "la", "el", "de", "del", "los", "las", "tele", "mhz", "hd")
 
 
     /* ---- stand-in card: used when no logo exists ---- */

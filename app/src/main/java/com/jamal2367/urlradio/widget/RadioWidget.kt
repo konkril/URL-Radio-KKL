@@ -422,7 +422,7 @@ class RadioWidget : AppWidgetProvider() {
                 if (bounds.outWidth <= 0) return null
                 context.contentResolver.openInputStream(uri)?.use {
                     BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sampleFor(bounds) })
-                }
+                }?.let { fit(it) }
             } catch (e: Exception) {
                 null
             }
@@ -432,10 +432,19 @@ class RadioWidget : AppWidgetProvider() {
             loadUri(context, station.image.ifEmpty { station.smallImage })
 
         private fun sampleFor(bounds: BitmapFactory.Options): Int {
-            // at most IMAGE_SIZE_PX on each side: a widget update carries the bitmap and must stay small
+            // only halved while it stays at least IMAGE_SIZE_PX: the exact size is made by fit(). Halving below it
+            // turned a logo of 600 px into one of 300, which looked blurred
             var sample = 1
-            while (bounds.outWidth / sample > IMAGE_SIZE_PX || bounds.outHeight / sample > IMAGE_SIZE_PX) sample *= 2
+            while (maxOf(bounds.outWidth, bounds.outHeight) / (sample * 2) >= IMAGE_SIZE_PX) sample *= 2
             return sample
+        }
+
+        /* At most IMAGE_SIZE_PX on each side: a widget update carries the bitmap and must stay small */
+        private fun fit(b: Bitmap): Bitmap {
+            val side = maxOf(b.width, b.height)
+            if (side <= IMAGE_SIZE_PX) return b
+            val f = IMAGE_SIZE_PX.toFloat() / side
+            return Bitmap.createScaledBitmap(b, maxOf(1, (b.width * f).toInt()), maxOf(1, (b.height * f).toInt()), true)
         }
     }
 }

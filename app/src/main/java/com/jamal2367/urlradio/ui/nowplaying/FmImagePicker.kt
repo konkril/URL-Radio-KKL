@@ -31,6 +31,7 @@ import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.FilledTonalButton
@@ -44,6 +45,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -62,11 +64,15 @@ import com.jamal2367.urlradio.fm.FmLogoFinder
 import com.jamal2367.urlradio.fm.FmZone
 import com.jamal2367.urlradio.log.AppLog
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.concurrent.ConcurrentHashMap
 
+// below this width a picture looks blurred on the unit
+private const val SMALL_PX = 250
+
 @Composable
-fun FmImagePicker(freqKhz: Int, stationName: String, onMore: () -> Unit, onDismiss: () -> Unit) {
+fun FmImagePicker(freqKhz: Int, stationName: String, onDevice: () -> Unit, onMore: () -> Unit, onDismiss: () -> Unit) {
     val context = LocalContext.current
     val fm = remember { FmController.get(context) }
     val mhz = FmController.formatMhz(freqKhz)
@@ -96,16 +102,50 @@ fun FmImagePicker(freqKhz: Int, stationName: String, onMore: () -> Unit, onDismi
     // the small pictures of the grid, as they were downloaded
     val bytesOf = remember { ConcurrentHashMap<String, ByteArray>() }
 
-    fun use(url: String, small: ByteArray?) {
-        Toast.makeText(context, "Guardando la imagen…", Toast.LENGTH_SHORT).show()
-        fm.setCustomLogo(freqKhz, null, url, small) { ok ->
-            Toast.makeText(context, if (ok) "Imagen guardada" else "Esa imagen no se pudo bajar, prueba otra", Toast.LENGTH_SHORT).show()
+    val scope = rememberCoroutineScope()
+    var saving by remember { mutableStateOf(false) }
+    // a picture that turned out small: the owner decides before it is stored
+    var smallOne by remember { mutableStateOf<ByteArray?>(null) }
+
+    fun store(bytes: ByteArray) {
+        fm.setCustomLogo(freqKhz, bytes, null) { ok ->
+            Toast.makeText(context, if (ok) "Imagen guardada" else "Esa imagen no se pudo usar, prueba otra", Toast.LENGTH_SHORT).show()
         }
         onDismiss()
     }
 
+    fun use(url: String, small: ByteArray?) {
+        if (saving) return
+        saving = true
+        scope.launch {
+            val full = withContext(Dispatchers.IO) {
+                try { FmLogoFinder.download(url) } catch (e: Exception) {
+                    AppLog.e("FmPicker", "the big picture did not download: ${e.javaClass.simpleName}: ${e.message}")
+                    null
+                }
+            }
+            saving = false
+            val bytes = full ?: small
+            when {
+                bytes == null -> Toast.makeText(context, "Esa imagen no se pudo bajar, prueba otra", Toast.LENGTH_SHORT).show()
+                FmLogoFinder.widthOfPicture(bytes) < SMALL_PX -> smallOne = bytes
+                else -> store(bytes)
+            }
+        }
+    }
+
+    smallOne?.let { bytes ->
+        AlertDialog(
+            onDismissRequest = { smallOne = null },
+            title = { Text("Esta imagen es pequeña") },
+            text = { Text("Mide ${FmLogoFinder.widthOfPicture(bytes)} píxeles de ancho y se verá borrosa.", fontSize = 18.sp) },
+            confirmButton = { TextButton(onClick = { smallOne = null }) { Text("Elegir otra", fontSize = 18.sp) } },
+            dismissButton = { TextButton(onClick = { smallOne = null; store(bytes) }) { Text("Guardar igual", fontSize = 18.sp) } },
+        )
+    }
+
     if (google) {
-        FmGoogleImages(words = words, onPicked = { use(it, null) }, onDismiss = { google = false })
+        FmGoogleImages(words = words, onPicked = { google = false; use(it, null) }, onDismiss = { google = false })
         return
     }
 
@@ -127,11 +167,12 @@ fun FmImagePicker(freqKhz: Int, stationName: String, onMore: () -> Unit, onDismi
                     OutlinedTextField(value = words, onValueChange = { words = it }, singleLine = true, modifier = Modifier.weight(1f))
                     Button(onClick = { if (words.isNotBlank()) asked = words.trim() }) { Text("Buscar", fontSize = 18.sp) }
                     FilledTonalButton(onClick = { google = true }) { Text("Google Imágenes", fontSize = 18.sp) }
+                    FilledTonalButton(onClick = onDevice) { Text("Del equipo", fontSize = 18.sp) }
                 }
                 Spacer(Modifier.height(10.dp))
                 val shown = list
                 when {
-                    shown == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
+                    shown == null || saving -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) { CircularProgressIndicator() }
                     shown.isEmpty() -> Text(
                         if (failed) "No hay conexión a internet." else "No salió ninguna imagen. Cambia las palabras o usa Google Imágenes.",
                         style = MaterialTheme.typography.titleMedium,
@@ -155,6 +196,7 @@ fun FmImagePicker(freqKhz: Int, stationName: String, onMore: () -> Unit, onDismi
 @Composable
 private fun CandidateCell(c: FmLogoFinder.Candidate, bytesOf: ConcurrentHashMap<String, ByteArray>, onPick: () -> Unit) {
     var broken by remember(c.thumbUrl) { mutableStateOf(false) }
+    var size by remember(c.imageUrl) { mutableStateOf(if (c.width > 0 && c.height > 0) "${c.width} x ${c.height}" else "") }
     // downloaded only when the cell is shown
     val bmp by produceState<Bitmap?>(null, c.thumbUrl) {
         value = withContext(Dispatchers.IO) {
@@ -162,6 +204,8 @@ private fun CandidateCell(c: FmLogoFinder.Candidate, bytesOf: ConcurrentHashMap<
             bytes?.let {
                 val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeByteArray(it, 0, it.size, o)
+                // here the list shows the very picture that would be stored: its size is known now
+                if (size.isEmpty() && c.imageUrl == c.thumbUrl && o.outWidth > 0) size = "${o.outWidth} x ${o.outHeight}"
                 var sample = 1
                 while (o.outWidth / (sample * 2) >= 240) sample *= 2
                 BitmapFactory.decodeByteArray(it, 0, it.size, BitmapFactory.Options().apply { inSampleSize = sample })
@@ -183,6 +227,6 @@ private fun CandidateCell(c: FmLogoFinder.Candidate, bytesOf: ConcurrentHashMap<
             }
         }
         Text(c.title, style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-        Text(c.source, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        Text(if (size.isEmpty()) c.source else "$size · ${c.source}", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
     }
 }
