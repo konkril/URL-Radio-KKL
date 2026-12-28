@@ -305,11 +305,8 @@ fun NowPlayingScreen(
             Spacer(Modifier.height(20.dp))
             if (source == Source.Fm) {
                 // the station is changed on the real radio; this only shows it
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    FilledTonalButton(onClick = { fm.openTuner() }) { Text("Abrir la radio FM") }
-                    if (freq > 0) FilledTonalButton(onClick = { fmPicker = true }) { Text("Cambiar imagen") }
-                }
                 if (freq > 0) {
+                    FilledTonalButton(onClick = { fmPicker = true }) { Text("Cambiar imagen") }
                     Spacer(Modifier.height(6.dp))
                     Text("Mantén pulsado el nombre para cambiarlo", style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                 }

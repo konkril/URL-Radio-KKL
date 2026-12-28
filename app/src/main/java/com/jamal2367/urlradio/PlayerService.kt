@@ -217,13 +217,14 @@ class PlayerService : MediaLibraryService() {
     }
 
 
-    /* The widget's back / next: nothing loaded yet means "start the last station" */
+    /* The widget's back / next: nothing of the chosen source loaded yet means "start that source" */
     private fun skipFromWidget(next: Boolean) {
-        if (player.currentMediaItem == null) {
-            togglePlayback()
+        if (!sourceIsLoaded()) {
+            playChosenSource()
             return
         }
         if (next) player.seekToNext() else player.seekToPrevious()
+        if (player.playbackState == Player.STATE_IDLE) player.prepare()
         player.play()
     }
 
@@ -276,14 +277,45 @@ class PlayerService : MediaLibraryService() {
     }
 
 
-    /* Play / pause - starting the station played last when nothing is loaded yet */
+    /* Whether the player holds something of the source chosen in the widget or the app */
+    private fun sourceIsLoaded(): Boolean {
+        val item = player.currentMediaItem ?: return false
+        val isLocal = item.mediaId.startsWith(Keys.LOCAL_MEDIA_PREFIX)
+        return when (RadioWidget.source(this)) {
+            RadioWidget.Src.LOCAL -> isLocal
+            RadioWidget.Src.URL -> !isLocal
+            else -> true
+        }
+    }
+
+    /* Starts the chosen source where it was left: the last local track, or the station played last */
+    private fun playChosenSource() {
+        val source = RadioWidget.source(this)
+        com.jamal2367.urlradio.log.AppLog.d("Player", "nothing of $source loaded: starting it")
+        if (source == RadioWidget.Src.LOCAL) {
+            loadLocalShuffled(RadioWidget.lastLocalId(this))
+            return
+        }
+        if (collection.stations.isEmpty()) return
+        player.setMediaItem(CollectionHelper.getRecent(this, collection))
+        player.prepare()
+        player.play()
+    }
+
+
+    /* Play / pause - of the chosen source, also when the unit closed the app and nothing is loaded */
     private fun togglePlayback() {
         if (player.playWhenReady) {
             player.pause()
             return
         }
-        if (player.currentMediaItem == null || player.playbackState == Player.STATE_IDLE) {
-            if (collection.stations.isEmpty()) return
+        if (!sourceIsLoaded()) {
+            playChosenSource()
+            return
+        }
+        // a station that stopped (idle) is loaded afresh; a local track goes on where it was
+        if (player.playbackState == Player.STATE_IDLE &&
+            player.currentMediaItem?.mediaId?.startsWith(Keys.LOCAL_MEDIA_PREFIX) != true && collection.stations.isNotEmpty()) {
             player.setMediaItem(CollectionHelper.getRecent(this, collection))
         }
         player.prepare()
