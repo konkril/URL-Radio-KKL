@@ -113,9 +113,9 @@ fun SettingsScreen(
                 )
                 SettingsRow(
                     title = "Gracias a Jamal",
-                    summary = "Esta aplicación está basada en URL Radio, de jamal2367",
+                    summary = "Esta aplicación está basada en URL Radio, de jamal2362",
                     icon = R.drawable.ic_info_24dp,
-                    onClick = { callbacks.onOpenUrl("https://github.com/jamal2367/URL-Radio") },
+                    onClick = { callbacks.onOpenUrl("https://github.com/jamal2362/URL-Radio") },
                 )
             }
         }
