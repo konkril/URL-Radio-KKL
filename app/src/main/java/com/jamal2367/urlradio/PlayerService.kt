@@ -204,6 +204,13 @@ class PlayerService : MediaLibraryService() {
                 player.pause()
                 return START_NOT_STICKY
             }
+            Keys.ACTION_STOP_FOR_FM -> {
+                // stop, not just pause: the sound output is given back before the tuner asks for it
+                player.pause()
+                player.stop()
+                com.jamal2367.urlradio.fm.FmController.get(this).openTunerSoon()
+                return START_NOT_STICKY
+            }
             Keys.ACTION_SOURCE_URL -> {
                 selectUrlSource()
                 return START_NOT_STICKY
@@ -257,8 +264,12 @@ class PlayerService : MediaLibraryService() {
      * Loads a queue of the device's music: [firstId] first (when it still exists), the others shuffled.
      * Local music always plays shuffled and the list is not repeated; when it ends, a new shuffled one is loaded.
      */
+    private var localLoad: kotlinx.coroutines.Job? = null
+
     private fun loadLocalShuffled(firstId: String?) {
-        serviceScope.launch {
+        // it takes a couple of seconds: a second tap on play meanwhile is the same order, not a pause
+        if (localLoad?.isActive == true) return
+        localLoad = serviceScope.launch {
             val tracks = withContext(Dispatchers.IO) { queryTracks(this@PlayerService) }
             if (tracks.isEmpty()) {
                 com.jamal2367.urlradio.log.AppLog.d("Player", "local source: no music found")
@@ -1381,6 +1392,8 @@ class PlayerService : MediaLibraryService() {
             override fun run() {
                 polls++
                 if (player.playWhenReady) { focusWatchRunning = false; return }
+                // the FM radio does not pass through Android, so it always looks silent: it must not be interrupted
+                if (RadioWidget.source(this@PlayerService) == RadioWidget.Src.FM) { focusWatchRunning = false; return }
                 val mode = am.mode
                 if (mode != android.media.AudioManager.MODE_NORMAL) sawCall = true
                 if (sawCall && mode == android.media.AudioManager.MODE_NORMAL) {

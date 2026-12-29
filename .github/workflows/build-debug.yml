@@ -1,5 +1,6 @@
 name: Build debug APK
 
+# From package 32 on, the APK for the car is built in the private repository that holds the signing key.
 on:
   workflow_dispatch:
   push:

@@ -12,14 +12,24 @@ android {
         applicationId = "com.jamal2367.urlradio"
         minSdk = 23
         targetSdk = 37
-        versionCode = 145
+        versionCode = 146
         versionName = "14.5"
     }
 
     // Release signing is configured from environment variables (used by the CI release
     // workflow). Without them, the release build stays unsigned, exactly as before.
     val releaseKeystore = providers.environmentVariable("URLRADIO_KEYSTORE_FILE").orNull
+    val ownKeystore = providers.environmentVariable("OWN_KEYSTORE_FILE").orNull
     signingConfigs {
+        if (ownKeystore != null) {
+            create("own") {
+                storeFile = file(ownKeystore)
+                storeType = "PKCS12"
+                storePassword = providers.environmentVariable("OWN_KEYSTORE_PASSWORD").orNull
+                keyAlias = "urlradio"
+                keyPassword = providers.environmentVariable("OWN_KEYSTORE_PASSWORD").orNull
+            }
+        }
         if (releaseKeystore != null) {
             create("release") {
                 storeFile = file(releaseKeystore)
@@ -53,6 +63,8 @@ android {
             isCrunchPngs = false
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             applicationIdSuffix = ".debug"
+            // always the same key, so that every package installs over the previous one
+            signingConfigs.findByName("own")?.let { signingConfig = it }
         }
 
         release {

@@ -90,8 +90,42 @@ class FmController(private val context: Context) {
         runCatching { context.unregisterReceiver(receiver) }
     }
 
-    /** Opens the tuner app, the real radio. */
+    /**
+     * Opens the tuner app, the real radio. While our player sounds, the unit closes this app when the tuner takes
+     * the sound, and the radio stays silent (seen in the log): our player is stopped first, then the tuner opens.
+     */
     fun openTuner() {
+        if (com.jamal2367.urlradio.widget.RadioWidget.ourPlayerActive()) {
+            try {
+                context.startService(Intent(context, com.jamal2367.urlradio.PlayerService::class.java).setAction(com.jamal2367.urlradio.Keys.ACTION_STOP_FOR_FM))
+                return
+            } catch (e: Exception) {
+                com.jamal2367.urlradio.log.AppLog.e(TAG, "our player could not be stopped: ${e.message}")
+            }
+        }
+        launchTuner()
+    }
+
+    private val mainHandler = android.os.Handler(android.os.Looper.getMainLooper())
+
+    /** The player just stopped: a moment for the unit to notice, and the tuner opens. */
+    fun openTunerSoon() {
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "our player stopped, the tuner opens now")
+        mainHandler.postDelayed({ launchTuner() }, 400L)
+    }
+
+    /** Moving from FM to another source: the radio stops, and nothing else starts. */
+    fun silenceTuner() {
+        val am = context.getSystemService(Context.AUDIO_SERVICE) as android.media.AudioManager
+        val listener = android.media.AudioManager.OnAudioFocusChangeListener { }
+        @Suppress("DEPRECATION")
+        val ok = am.requestAudioFocus(listener, android.media.AudioManager.STREAM_MUSIC, android.media.AudioManager.AUDIOFOCUS_GAIN) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
+        com.jamal2367.urlradio.log.AppLog.d(TAG, "the radio is asked to be silent: ${if (ok) "granted" else "refused"}")
+        @Suppress("DEPRECATION")
+        mainHandler.postDelayed({ am.abandonAudioFocus(listener) }, 1_500L)
+    }
+
+    private fun launchTuner() {
         try {
             context.startActivity(
                 Intent().setComponent(ComponentName(TUNER_PKG, "$TUNER_PKG.QtActivity")).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)

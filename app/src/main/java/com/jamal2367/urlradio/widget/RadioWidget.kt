@@ -136,6 +136,8 @@ class RadioWidget : AppWidgetProvider() {
         fun tunerAnnounced(context: Context) {
             if (ourPlayerActive()) return
             if (source(context) == Src.FM) return
+            // the tuner repeats its frequency when it is silenced: the source just chosen by hand stays
+            if (System.currentTimeMillis() - pickedAt < 10_000L) return
             com.jamal2367.urlradio.log.AppLog.d("Widget", "the tuner announced a frequency while our player is silent: source is FM")
             setSource(context, Src.FM)
         }
@@ -167,6 +169,8 @@ class RadioWidget : AppWidgetProvider() {
                 val fmAge = System.currentTimeMillis() - prefs(context).getLong(KEY_FM_CHOSEN_AT, 0L)
                 if (source(context) == Src.FM && fmAge < FM_STICKY_MS) {
                     com.jamal2367.urlradio.log.AppLog.d("Widget", "our player started $fmAge ms after choosing FM: staying in FM")
+                } else if (source(context) != wanted && System.currentTimeMillis() - pickedAt < 1_500L) {
+                    // the old source is still being stopped: the choice just made stays
                 } else {
                     if (source(context) != wanted) com.jamal2367.urlradio.log.AppLog.d("Widget", "source is now $wanted (the player plays)")
                     prefs(context).edit().putString(KEY_SOURCE, wanted.name).apply()
@@ -179,19 +183,22 @@ class RadioWidget : AppWidgetProvider() {
             refresh(context)
         }
 
-        /* A tap on Local / URL Radio: the widget changes at once, then the player is told */
-        private fun pickSource(context: Context, src: Src) {
+        // when Local / URL Radio was last chosen by hand
+        @Volatile private var pickedAt = 0L
+
+        /* A tap on Local / URL Radio only moves there: what sounds stops, and nothing starts until play is pressed */
+        fun pickSource(context: Context, src: Src) {
+            val before = source(context)
+            val s = state
+            val otherPlays = s != null && s.isPlaying && s.isLocal != (src == Src.LOCAL)
+            pickedAt = System.currentTimeMillis()
             com.jamal2367.urlradio.log.AppLog.d("Widget", "tap: $src")
             setSource(context, src)
-            val action = when (src) {
-                Src.LOCAL -> Keys.ACTION_SOURCE_LOCAL
-                Src.URL -> Keys.ACTION_SOURCE_URL
-                Src.FM -> return
-            }
             try {
-                androidx.core.content.ContextCompat.startForegroundService(context, Intent(context, PlayerService::class.java).setAction(action))
+                if (otherPlays) context.startService(Intent(context, PlayerService::class.java).setAction(Keys.ACTION_PAUSE))
+                else if (before == Src.FM && s?.isPlaying != true) FmController.get(context).silenceTuner()
             } catch (e: Throwable) {
-                com.jamal2367.urlradio.log.AppLog.e("Widget", "tap $src: the player could not be started: ${e.javaClass.simpleName}: ${e.message}")
+                com.jamal2367.urlradio.log.AppLog.e("Widget", "tap $src: what sounds could not be stopped: ${e.javaClass.simpleName}: ${e.message}")
             }
         }
 

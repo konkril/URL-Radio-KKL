@@ -131,14 +131,14 @@ fun NowPlayingScreen(
 
     fun choose(s: Source) {
         chosen = s.name
-        com.jamal2367.urlradio.widget.RadioWidget.setSource(
-            context,
-            when (s) { Source.Local -> com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL; Source.Url -> com.jamal2367.urlradio.widget.RadioWidget.Src.URL; Source.Fm -> com.jamal2367.urlradio.widget.RadioWidget.Src.FM }
-        )
-        if (s == Source.Fm) {
-            // the tuner takes over the sound; stop our own player first
-            if (playback.isPlaying) onTogglePlay()
-            fm.openTuner()
+        when (s) {
+            // only moves there: nothing sounds until play is pressed
+            Source.Local -> com.jamal2367.urlradio.widget.RadioWidget.pickSource(context, com.jamal2367.urlradio.widget.RadioWidget.Src.LOCAL)
+            Source.Url -> com.jamal2367.urlradio.widget.RadioWidget.pickSource(context, com.jamal2367.urlradio.widget.RadioWidget.Src.URL)
+            Source.Fm -> {
+                com.jamal2367.urlradio.widget.RadioWidget.setSource(context, com.jamal2367.urlradio.widget.RadioWidget.Src.FM)
+                fm.openTuner()
+            }
         }
     }
 

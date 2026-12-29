@@ -11,12 +11,8 @@
 package com.jamal2367.urlradio.widget
 
 import android.app.Activity
-import android.content.Intent
 import android.os.Bundle
-import com.jamal2367.urlradio.Keys
-import com.jamal2367.urlradio.PlayerService
 import com.jamal2367.urlradio.fm.FmController
-import com.jamal2367.urlradio.helpers.PreferencesHelper
 import com.jamal2367.urlradio.log.AppLog
 
 class FmLaunchActivity : Activity() {
@@ -25,10 +21,7 @@ class FmLaunchActivity : Activity() {
         super.onCreate(savedInstanceState)
         try {
             RadioWidget.setSource(this, RadioWidget.Src.FM)
-            // the tuner takes over the sound: our own player stops first
-            if (PreferencesHelper.loadIsPlaying()) {
-                startService(Intent(this, PlayerService::class.java).setAction(Keys.ACTION_PAUSE))
-            }
+            // our own player stops first, if it sounds
             FmController.get(this).openTuner()
         } catch (e: Exception) {
             AppLog.e("FmLaunch", "could not open the tuner", e)
